@@ -38,6 +38,8 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
 
       - name: Run check
-        run: ./gradlew check --stacktrace
+        run: ./gradlew check --build-cache --stacktrace
