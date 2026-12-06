@@ -121,7 +121,7 @@ class ConversationUiStateTest {
         val drafts = ReplyDrafts()
         val open = drafts.restore("first").openComposer()
         val saved = drafts.closeComposer("first", open, "Unsent reply")
-        val pending = saved.openComposer().startSend("Edited reply")
+        val pending = drafts.startSend("first", saved.openComposer(), "Edited reply")
 
         assertSame(pending, drafts.closeComposer("first", pending, "Edited reply"))
         val failure = Result.failure<Message>(BlueBubblesException("Try again later"))
@@ -130,8 +130,24 @@ class ConversationUiStateTest {
         assertEquals("Edited reply", retry.replyDraft)
 
         val sent = Message("sent", "Edited reply", true, "Me", 2L)
-        drafts.finishSend("first", retry.startSend(retry.replyDraft), Result.success(sent))
+        val retryPending = drafts.startSend("first", retry, retry.replyDraft)
+        drafts.finishSend("first", retryPending, Result.success(sent))
         assertEquals("", drafts.restore("first").openComposer().replyDraft)
+    }
+
+    @Test
+    fun reopeningBeforeSendCompletesRestoresSubmittedTextAsUnconfirmed() {
+        val drafts = ReplyDrafts()
+        val open = drafts.restore("first").openComposer()
+        val saved = drafts.closeComposer("first", open, "Old draft")
+        val submitted = "  Edited reply\n"
+        val pending = drafts.startSend("first", saved.openComposer(), submitted)
+
+        assertEquals(ReplySendState.Sending(submitted), pending.reply)
+        val reopened = drafts.restore("first")
+        assertEquals(ReplySendState.Failed(submitted), reopened.reply)
+        assertEquals(submitted, reopened.openComposer().replyDraft)
+        assertEquals(ReplySendState.Ready, drafts.restore("second").reply)
     }
 
     @Test

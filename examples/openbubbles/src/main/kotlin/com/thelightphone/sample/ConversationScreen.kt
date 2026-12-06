@@ -185,6 +185,9 @@ internal class ReplyDrafts {
     fun closeComposer(chatGuid: String, state: ConversationUiState, draft: String): ConversationUiState =
         save(chatGuid, state, state.closeComposer(draft))
 
+    fun startSend(chatGuid: String, state: ConversationUiState, draft: String): ConversationUiState =
+        save(chatGuid, state, state.startSend(draft))
+
     fun finishSend(
         chatGuid: String,
         state: ConversationUiState,
@@ -200,7 +203,7 @@ internal class ReplyDrafts {
         when (val reply = updated.reply) {
             is ReplySendState.Draft, is ReplySendState.Failed -> drafts[chatGuid] = reply
             ReplySendState.Ready -> drafts.remove(chatGuid)
-            is ReplySendState.Sending -> Unit
+            is ReplySendState.Sending -> drafts[chatGuid] = ReplySendState.Failed(reply.draft)
         }
         return updated
     }
@@ -283,7 +286,7 @@ class ConversationViewModel(
 
     fun send(text: String) {
         val current = _uiState.value
-        val next = current.startSend(text)
+        val next = replyDrafts.startSend(conversation.guid, current, text)
         if (next === current) return
         _uiState.value = next
         val pending = next.reply as? ReplySendState.Sending ?: return
