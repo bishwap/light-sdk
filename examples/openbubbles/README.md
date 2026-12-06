@@ -40,8 +40,9 @@ embedded in the APK on its own.
 
 ## SDK 0.2.10 text entry
 
-The editor uses the external Light keyboard app when available and falls back
-to the embedded keyboard otherwise. Settings passwords are masked while editing.
+Editors use the external Light keyboard app when available and fall back to the
+embedded keyboard otherwise. The thread reply editor always uses the embedded
+keyboard so Back can keep unsent text. Settings passwords are masked while editing.
 Automatic sentence capitalization is disabled for server URLs, passwords, and
 recipient addresses; message editors use the SDK's automatic capitalization.
 Settings editors use the SDK's per-composition editor key so reopening an editor

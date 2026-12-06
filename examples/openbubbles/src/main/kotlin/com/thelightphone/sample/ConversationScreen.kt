@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -42,6 +43,7 @@ import com.thelightphone.sdk.ui.LightThemeController
 import com.thelightphone.sdk.ui.LightThemeTokens
 import com.thelightphone.sdk.ui.LightTopBar
 import com.thelightphone.sdk.ui.LightTopBarCenter
+import com.thelightphone.sdk.ui.LocalExternalTextEntry
 import com.thelightphone.sdk.ui.gridUnitsAsDp
 import java.io.IOException
 import java.time.Clock
@@ -56,6 +58,7 @@ import kotlinx.coroutines.sync.withLock
 
 sealed interface ReplySendState {
     data object Ready : ReplySendState
+    data class Draft(val text: String) : ReplySendState
     data class Sending(val draft: String) : ReplySendState
     data class Failed(val draft: String) : ReplySendState
 }
@@ -67,14 +70,18 @@ data class ConversationUiState(
     val status: String? = "Loading messages…",
     val composing: Boolean = false,
     val reply: ReplySendState = ReplySendState.Ready,
-    val composerSession: Int = 0,
     val nextOlderPage: OlderPageCursor? = null,
     val loadingOlder: Boolean = false,
     val olderLoadFailed: Boolean = false,
     val historyAnchorGuid: String? = null,
     val refreshError: String? = null,
 ) {
-    val replyDraft: String get() = (reply as? ReplySendState.Failed)?.draft.orEmpty()
+    val replyDraft: String
+        get() = when (val reply = reply) {
+            is ReplySendState.Draft -> reply.text
+            is ReplySendState.Failed -> reply.draft
+            else -> ""
+        }
 
     internal fun applyLatestPage(page: List<Message>): ConversationUiState {
         val latestGuids = page.mapTo(mutableSetOf()) { it.guid }
@@ -122,11 +129,21 @@ data class ConversationUiState(
 
     internal fun openComposer(): ConversationUiState =
         if (reply is ReplySendState.Sending || composing) this
-        else copy(composing = true, composerSession = composerSession + 1)
+        else copy(composing = true)
+
+    internal fun closeComposer(draft: String): ConversationUiState {
+        if (!composing) return this
+        val savedReply = when {
+            reply is ReplySendState.Failed -> ReplySendState.Failed(draft)
+            draft.isNotEmpty() -> ReplySendState.Draft(draft)
+            else -> ReplySendState.Ready
+        }
+        return copy(composing = false, reply = savedReply)
+    }
 
     internal fun startSend(draft: String): ConversationUiState = when {
         !composing || reply is ReplySendState.Sending -> this
-        draft.isBlank() -> copy(composing = false)
+        draft.isBlank() -> this
         else -> copy(composing = false, reply = ReplySendState.Sending(draft))
     }
 
@@ -155,8 +172,8 @@ private fun List<Message>.olderCursor(previous: OlderPageCursor? = null): OlderP
     }
 }
 
-internal class FailedReplyDrafts {
-    private val drafts = mutableMapOf<String, ReplySendState.Failed>()
+internal class ReplyDrafts {
+    private val drafts = mutableMapOf<String, ReplySendState>()
 
     fun clearIfServerChanged(previousUrl: String, newUrl: String) {
         if (previousUrl != newUrl) drafts.clear()
@@ -165,24 +182,31 @@ internal class FailedReplyDrafts {
     fun restore(chatGuid: String): ConversationUiState =
         ConversationUiState(reply = drafts[chatGuid] ?: ReplySendState.Ready)
 
+    fun closeComposer(chatGuid: String, state: ConversationUiState, draft: String): ConversationUiState =
+        save(chatGuid, state, state.closeComposer(draft))
+
     fun finishSend(
         chatGuid: String,
         state: ConversationUiState,
         result: Result<Message>,
+    ): ConversationUiState = save(chatGuid, state, state.finishSend(result))
+
+    private fun save(
+        chatGuid: String,
+        state: ConversationUiState,
+        updated: ConversationUiState,
     ): ConversationUiState {
-        val updated = state.finishSend(result)
         if (updated === state) return state
-        val failed = updated.reply as? ReplySendState.Failed
-        if (failed != null) {
-            drafts[chatGuid] = failed
-        } else {
-            drafts.remove(chatGuid)
+        when (val reply = updated.reply) {
+            is ReplySendState.Draft, is ReplySendState.Failed -> drafts[chatGuid] = reply
+            ReplySendState.Ready -> drafts.remove(chatGuid)
+            is ReplySendState.Sending -> Unit
         }
         return updated
     }
 }
 
-internal val failedReplyDrafts = FailedReplyDrafts()
+internal val replyDrafts = ReplyDrafts()
 
 class ConversationViewModel(
     dataStore: DataStore<Preferences>,
@@ -191,7 +215,7 @@ class ConversationViewModel(
 
     private val session = ServerSession(dataStore, viewModelScope)
 
-    private val _uiState = MutableStateFlow(failedReplyDrafts.restore(conversation.guid))
+    private val _uiState = MutableStateFlow(replyDrafts.restore(conversation.guid))
     val uiState: StateFlow<ConversationUiState> = _uiState.asStateFlow()
     private val historyRequests = Mutex()
 
@@ -206,14 +230,6 @@ class ConversationViewModel(
     override fun onScreenShow(screen: SimpleLightScreen<Unit>) {
         super.onScreenShow(screen)
         refresh()
-    }
-
-    override fun onBackPressed(): Boolean {
-        if (_uiState.value.composing) {
-            closeComposer()
-            return true
-        }
-        return false
     }
 
     fun refresh() {
@@ -253,12 +269,16 @@ class ConversationViewModel(
         }
     }
 
-    fun openComposer() {
-        _uiState.update { it.openComposer() }
+    fun openComposer(): Boolean {
+        val current = _uiState.value
+        val next = current.openComposer()
+        if (next === current) return false
+        _uiState.value = next
+        return true
     }
 
-    fun closeComposer() {
-        _uiState.update { it.copy(composing = false) }
+    fun closeComposer(draft: String) {
+        _uiState.value = replyDrafts.closeComposer(conversation.guid, _uiState.value, draft)
     }
 
     fun send(text: String) {
@@ -277,7 +297,7 @@ class ConversationViewModel(
             } catch (error: IOException) {
                 Result.failure(error)
             }
-            _uiState.value = failedReplyDrafts.finishSend(conversation.guid, _uiState.value, result)
+            _uiState.value = replyDrafts.finishSend(conversation.guid, _uiState.value, result)
             if (result.isSuccess) refresh()
         }
     }
@@ -302,7 +322,6 @@ class ConversationScreen(
     override fun Content() {
         val themeColors by LightThemeController.colors.collectAsState()
         val state by viewModel.uiState.collectAsState()
-        val keyboardOptions = rememberKeyboardOptions()
 
         LightTheme(colors = themeColors) {
             Box(
@@ -310,25 +329,13 @@ class ConversationScreen(
                     .fillMaxSize()
                     .background(LightThemeTokens.colors.background),
             ) {
-                if (state.composing) {
-                    val composerState = remember(state.composerSession) {
-                        TextFieldState(state.replyDraft, TextRange(state.replyDraft.length))
-                    }
-                    LightTextInputEditor(
-                        title = viewModel.title,
-                        state = composerState,
-                        editorKey = state.composerSession,
-                        keyboardOptionsFlow = keyboardOptions,
-                        submitIcon = LightIcons.SEND,
-                        onSubmit = { viewModel.send(it.toString()) },
-                        onBack = viewModel::closeComposer,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    ThreadContent(state)
-                }
+                ThreadContent(state)
             }
         }
+    }
+
+    private fun openComposer() {
+        if (viewModel.openComposer()) navigateTo({ ReplyComposerScreen(it, viewModel) })
     }
 
     @Composable
@@ -412,6 +419,7 @@ class ConversationScreen(
 
             val replyStatus = when (state.reply) {
                 ReplySendState.Ready -> null
+                is ReplySendState.Draft -> "Unsent reply"
                 is ReplySendState.Sending -> "Sending…"
                 is ReplySendState.Failed -> "Couldn’t confirm your reply was sent."
             }
@@ -424,12 +432,12 @@ class ConversationScreen(
                 )
             }
 
-            val composerButton = if (state.reply is ReplySendState.Failed) {
-                LightBarButton.Text(text = "EDIT REPLY", onClick = viewModel::openComposer)
+            val composerButton = if (state.reply is ReplySendState.Failed || state.reply is ReplySendState.Draft) {
+                LightBarButton.Text(text = "EDIT REPLY", onClick = ::openComposer)
             } else {
                 LightBarButton.LightIcon(
                     icon = LightIcons.COMPOSE_MESSAGE,
-                    onClick = viewModel::openComposer,
+                    onClick = ::openComposer,
                     enabled = state.reply !is ReplySendState.Sending,
                 )
             }
@@ -460,6 +468,42 @@ class ConversationScreen(
                     add(composerButton)
                 },
             )
+        }
+    }
+}
+
+private class ReplyComposerScreen(
+    sealedActivity: SealedLightActivity,
+    private val thread: ConversationViewModel,
+) : SimpleLightScreen<Unit>(sealedActivity) {
+    private val draft = thread.uiState.value.replyDraft
+    private val composerState = TextFieldState(draft, TextRange(draft.length))
+
+    override fun onScreenDestroy() {
+        thread.closeComposer(composerState.text.toString())
+    }
+
+    @Composable
+    override fun Content() {
+        val themeColors by LightThemeController.colors.collectAsState()
+        val keyboardOptions = rememberKeyboardOptions()
+
+        LightTheme(colors = themeColors) {
+            // The external keyboard doesn't return unsaved text when backed out of.
+            CompositionLocalProvider(LocalExternalTextEntry provides null) {
+                LightTextInputEditor(
+                    title = thread.title,
+                    state = composerState,
+                    keyboardOptionsFlow = keyboardOptions,
+                    submitIcon = LightIcons.SEND,
+                    onSubmit = {
+                        thread.send(it.toString())
+                        goBack()
+                    },
+                    onBack = { goBack() },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
 }

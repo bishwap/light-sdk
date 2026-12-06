@@ -23,7 +23,7 @@ class OpenBubblesSettings(private val dataStore: DataStore<Preferences>) {
     suspend fun setServerUrl(url: String) {
         val trimmed = url.trim()
         dataStore.edit { prefs ->
-            failedReplyDrafts.clearIfServerChanged(prefs[SERVER_URL].orEmpty(), trimmed)
+            replyDrafts.clearIfServerChanged(prefs[SERVER_URL].orEmpty(), trimmed)
             prefs[SERVER_URL] = trimmed
         }
     }

@@ -60,7 +60,7 @@ class ConversationUiStateTest {
 
     @Test
     fun failedDraftIsRestoredOnlyForItsChatAndClearedAfterSuccess() {
-        val drafts = FailedReplyDrafts()
+        val drafts = ReplyDrafts()
         val failedSend = Result.failure<Message>(BlueBubblesException("Try again later"))
         val firstPending = drafts.restore("first").openComposer().startSend("First draft")
         val secondPending = drafts.restore("second").openComposer().startSend("Second draft")
@@ -82,7 +82,7 @@ class ConversationUiStateTest {
 
     @Test
     fun changingServersClearsFailedDraftsEvenForMatchingChatGuids() {
-        val drafts = FailedReplyDrafts()
+        val drafts = ReplyDrafts()
         val firstServer = "https://first.example"
         val chatGuid = "shared-guid"
         val pending = drafts.restore(chatGuid).openComposer().startSend("First draft")
@@ -101,6 +101,50 @@ class ConversationUiStateTest {
 
         assertSame(pending, pending.openComposer())
         assertSame(pending, pending.startSend("Second"))
+    }
+
+    @Test
+    fun unsentDraftSurvivesClosingAndReturningToItsThread() {
+        val drafts = ReplyDrafts()
+        val open = drafts.restore("first").openComposer()
+        val text = "  A reply\non two lines "
+        val closed = drafts.closeComposer("first", open, text)
+
+        assertFalse(closed.composing)
+        assertEquals(ReplySendState.Draft(text), closed.reply)
+        assertEquals(text, drafts.restore("first").openComposer().replyDraft)
+        assertEquals("", drafts.restore("second").openComposer().replyDraft)
+    }
+
+    @Test
+    fun sendingAnUnsentDraftKeepsItOnFailureAndClearsItOnSuccess() {
+        val drafts = ReplyDrafts()
+        val open = drafts.restore("first").openComposer()
+        val saved = drafts.closeComposer("first", open, "Unsent reply")
+        val pending = saved.openComposer().startSend("Edited reply")
+
+        assertSame(pending, drafts.closeComposer("first", pending, "Edited reply"))
+        val failure = Result.failure<Message>(BlueBubblesException("Try again later"))
+        drafts.finishSend("first", pending, failure)
+        val retry = drafts.restore("first").openComposer()
+        assertEquals("Edited reply", retry.replyDraft)
+
+        val sent = Message("sent", "Edited reply", true, "Me", 2L)
+        drafts.finishSend("first", retry.startSend(retry.replyDraft), Result.success(sent))
+        assertEquals("", drafts.restore("first").openComposer().replyDraft)
+    }
+
+    @Test
+    fun removingDraftTextOrChangingServersClearsUnsentDrafts() {
+        val drafts = ReplyDrafts()
+        val open = ConversationUiState().openComposer()
+        val saved = drafts.closeComposer("first", open, "Unsent reply")
+        drafts.closeComposer("first", saved.openComposer(), "")
+        assertEquals(ReplySendState.Ready, drafts.restore("first").reply)
+
+        drafts.closeComposer("first", open, "Different unsent reply")
+        drafts.clearIfServerChanged("https://first.example", "https://second.example")
+        assertEquals(ReplySendState.Ready, drafts.restore("first").reply)
     }
 
     @Test
