@@ -31,6 +31,7 @@ concurrency:
 jobs:
   preview:
     name: Release preview
+    if: github.repository == 'lightphone/light-sdk'
     runs-on: ubuntu-latest
 
     steps:
