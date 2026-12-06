@@ -57,6 +57,7 @@ data class HueLight(
 internal data class HueGroup(
     val name: String = "",
     val type: String = "",
+    val lights: List<String> = emptyList(),
     val state: HueGroupState? = null,
 )
 
@@ -65,7 +66,12 @@ internal data class HueGroupState(
     @SerialName("any_on") val anyOn: Boolean? = null,
 )
 
-data class UiRoom(val id: String, val name: String, val anyOn: Boolean)
+data class UiRoom(
+    val id: String,
+    val name: String,
+    val anyOn: Boolean,
+    val lightIds: List<String> = emptyList(),
+)
 
 @Serializable
 internal data class HueScene(

@@ -116,6 +116,7 @@ class HueHomeScreen(sealedActivity: SealedLightActivity) :
                             onToggle = viewModel::toggleLight,
                             onAdjustBrightness = viewModel::adjustBrightness,
                             onToggleRoom = viewModel::toggleRoom,
+                            onAdjustRoomBrightness = viewModel::adjustRoomBrightness,
                             onToggleScenes = viewModel::toggleScenes,
                             onRecallScene = viewModel::recallScene,
                             onAllOff = viewModel::turnAllOff,
@@ -282,6 +283,7 @@ private fun LightsContent(
     onToggle: (UiLight) -> Unit,
     onAdjustBrightness: (String, Boolean) -> Unit,
     onToggleRoom: (UiRoom) -> Unit,
+    onAdjustRoomBrightness: (String, Boolean) -> Unit,
     onToggleScenes: () -> Unit,
     onRecallScene: (UiScene) -> Unit,
     onAllOff: () -> Unit,
@@ -316,9 +318,15 @@ private fun LightsContent(
             )
 
             if (rooms.isNotEmpty()) {
+                val lightsById = remember(lights) { lights.associateBy { it.id } }
                 LightText(text = "Rooms", variant = LightTextVariant.Heading)
                 rooms.forEach { room ->
                     PowerRow(name = room.name, on = room.anyOn, enabled = !busy) { onToggleRoom(room) }
+                    room.adjustableBrightness(lightsById)?.let { brightness ->
+                        BrightnessRow(room.name, brightness, enabled = !busy) { brighter ->
+                            onAdjustRoomBrightness(room.id, brighter)
+                        }
+                    }
                 }
                 SceneControls(rooms, scenes, busy, onToggleScenes, onRecallScene)
                 LightText(

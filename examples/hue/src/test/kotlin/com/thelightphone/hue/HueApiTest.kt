@@ -87,6 +87,34 @@ class HueApiTest {
     }
 
     @Test
+    fun roomBrightnessAveragesReachableOnDimmableLightsOnly() {
+        val rooms = decodeHueRooms(
+            json,
+            """
+                {
+                    "1":{"type":"Room","name":"Living room","lights":["1","2","3","4","5","1"," "],"state":{"any_on":true}},
+                    "2":{"type":"Room","name":"Bedroom","lights":["1"],"state":{"any_on":false}},
+                    "3":{"type":"Room","name":"Garage","lights":["3","4","5"],"state":{"any_on":true}},
+                    "4":{"type":"Room","name":"Hallway","lights":[],"state":{"any_on":true}}
+                }
+            """,
+        ).associateBy { it.id }
+        val lightsById = listOf(
+            UiLight("1", "Lamp", on = true, reachable = true, brightness = 120),
+            UiLight("2", "Floor", on = true, reachable = true, brightness = 200),
+            UiLight("3", "Outlet", on = true, reachable = true, brightness = null),
+            UiLight("4", "Offline", on = true, reachable = false, brightness = 254),
+            UiLight("5", "Off", on = false, reachable = true, brightness = 254),
+        ).associateBy { it.id }
+
+        assertEquals(listOf("1", "2", "3", "4", "5"), rooms.getValue("1").lightIds)
+        assertEquals(160, rooms.getValue("1").adjustableBrightness(lightsById))
+        assertEquals(null, rooms.getValue("2").adjustableBrightness(lightsById))
+        assertEquals(null, rooms.getValue("3").adjustableBrightness(lightsById))
+        assertEquals(null, rooms.getValue("4").adjustableBrightness(lightsById))
+    }
+
+    @Test
     fun onlyNamedGroupScenesWithAGroupAreListedInNameOrder() {
         val scenes = decodeHueScenes(
             json,
