@@ -54,6 +54,21 @@ class ConversationUiStateTest {
     }
 
     @Test
+    fun changingServersClearsFailedDraftsEvenForMatchingChatGuids() {
+        val drafts = FailedReplyDrafts()
+        val firstServer = "https://first.example"
+        val chatGuid = "shared-guid"
+        val pending = drafts.restore(chatGuid).openComposer().startSend("First draft")
+        drafts.finishSend(chatGuid, pending, Result.failure(BlueBubblesException("Try again later")))
+
+        drafts.clearIfServerChanged(firstServer, firstServer)
+        assertEquals("First draft", drafts.restore(chatGuid).replyDraft)
+
+        drafts.clearIfServerChanged(firstServer, "https://second.example")
+        assertEquals(ReplySendState.Ready, drafts.restore(chatGuid).reply)
+    }
+
+    @Test
     fun pendingReplyRejectsAnotherSendAndCannotReopenComposer() {
         val pending = ConversationUiState().openComposer().startSend("First")
 

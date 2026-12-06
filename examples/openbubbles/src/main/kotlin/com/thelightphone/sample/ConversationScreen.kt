@@ -82,6 +82,10 @@ data class ConversationUiState(
 internal class FailedReplyDrafts {
     private val drafts = mutableMapOf<String, ReplySendState.Failed>()
 
+    fun clearIfServerChanged(previousUrl: String, newUrl: String) {
+        if (previousUrl != newUrl) drafts.clear()
+    }
+
     fun restore(chatGuid: String): ConversationUiState =
         ConversationUiState(reply = drafts[chatGuid] ?: ReplySendState.Ready)
 
@@ -102,7 +106,7 @@ internal class FailedReplyDrafts {
     }
 }
 
-private val failedReplyDrafts = FailedReplyDrafts()
+internal val failedReplyDrafts = FailedReplyDrafts()
 
 class ConversationViewModel(
     dataStore: DataStore<Preferences>,
