@@ -49,6 +49,8 @@ data class HueUiState(
     }
 }
 
+private const val BRIGHTNESS_STEP = 25
+
 private const val NETWORK_ERROR =
     "The Hue tool needs to reach your bridge over Wi-Fi. Connect to the same network as your Hue bridge and try again."
 
@@ -255,10 +257,27 @@ class HueViewModel(
         val mode = _uiState.value.mode as? HueScreenMode.Lights ?: return
         val light = mode.lights.firstOrNull { it.id == lightId } ?: return
         if (light.adjustableBrightness == null) return
-        val delta = if (brighter) 25 else -25
+        val delta = if (brighter) BRIGHTNESS_STEP else -BRIGHTNESS_STEP
         updateLightsMode { it.copy(busy = true) }
         viewModelScope.launch(Dispatchers.IO) {
             val result = api.adjustLightBrightness(bridge.ip, bridge.id, bridge.key, lightId, delta)
+            if (savedBridge.value != bridge) return@launch
+            result.fold(
+                onSuccess = { loadLights() },
+                onFailure = { error -> onCommandFailure(error) },
+            )
+        }
+    }
+
+    fun adjustRoomBrightness(roomId: String, brighter: Boolean) {
+        val bridge = bridgeReadyForCommand() ?: return
+        val mode = _uiState.value.mode as? HueScreenMode.Lights ?: return
+        val room = mode.rooms.firstOrNull { it.id == roomId } ?: return
+        if (room.adjustableBrightness(mode.lights.associateBy { it.id }) == null) return
+        val delta = if (brighter) BRIGHTNESS_STEP else -BRIGHTNESS_STEP
+        updateLightsMode { it.copy(busy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = api.adjustGroupBrightness(bridge.ip, bridge.id, bridge.key, roomId, delta)
             if (savedBridge.value != bridge) return@launch
             result.fold(
                 onSuccess = { loadLights() },

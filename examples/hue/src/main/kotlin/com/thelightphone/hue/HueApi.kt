@@ -15,6 +15,7 @@ import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlin.math.roundToInt
 
 /** Thrown when the bridge reports that the physical link button has not been pressed yet. */
 internal class LinkButtonNotPressedException : Exception("Press the link button on your Hue bridge.")
@@ -151,6 +152,9 @@ internal class HueApi {
     suspend fun setGroupOn(ip: String, bridgeId: String, appKey: String, groupId: String, on: Boolean): Result<Unit> =
         setGroupAction(ip, bridgeId, appKey, groupId, OnStateRequest(on))
 
+    suspend fun adjustGroupBrightness(ip: String, bridgeId: String, appKey: String, groupId: String, delta: Int): Result<Unit> =
+        setGroupAction(ip, bridgeId, appKey, groupId, BrightnessIncrementRequest(delta))
+
     suspend fun recallScene(ip: String, bridgeId: String, appKey: String, scene: UiScene): Result<Unit> =
         setGroupAction(ip, bridgeId, appKey, scene.roomId, RecallSceneRequest(scene.id))
 
@@ -196,7 +200,12 @@ internal fun decodeHueRooms(json: Json, body: String): List<UiRoom> {
         .mapNotNull { (id, group) ->
             val anyOn = group.state?.anyOn
             if (group.type != "Room" || anyOn == null) null
-            else UiRoom(id, group.name.ifBlank { "Room $id" }, anyOn)
+            else UiRoom(
+                id = id,
+                name = group.name.ifBlank { "Room $id" },
+                anyOn = anyOn,
+                lightIds = group.lights.filter { it.isNotBlank() }.distinct(),
+            )
         }
         .sortedBy { it.name.lowercase() }
 }
@@ -232,4 +241,14 @@ data class UiLight(
     val brightness: Int? = null,
 ) {
     internal val adjustableBrightness: Int? get() = brightness.takeIf { on && reachable }
+}
+
+internal fun UiRoom.adjustableBrightness(lightsById: Map<String, UiLight>): Int? {
+    if (!anyOn) return null
+    val values = lightIds.asSequence()
+        .distinct()
+        .mapNotNull { lightsById[it]?.adjustableBrightness }
+        .toList()
+    if (values.isEmpty()) return null
+    return values.average().roundToInt().coerceIn(HUE_BRIGHTNESS_RANGE)
 }
