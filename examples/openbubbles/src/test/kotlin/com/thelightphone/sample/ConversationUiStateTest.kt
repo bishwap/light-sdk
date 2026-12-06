@@ -3,6 +3,7 @@ package com.thelightphone.sample
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -75,4 +76,72 @@ class ConversationUiStateTest {
         assertSame(pending, pending.openComposer())
         assertSame(pending, pending.startSend("Second"))
     }
+
+    @Test
+    fun olderPagesMergeInOrderAndAdvanceByRawPageSizeEvenWithDuplicates() {
+        val latest = messages(100..149)
+        val older = messages(52..99) + listOf(latest.first(), latest.first())
+        val initial = ConversationUiState().applyLatestPage(latest)
+        val loading = initial.startOlderLoad()
+
+        assertEquals(50, initial.nextOlderOffset)
+        assertSame(loading, loading.startOlderLoad())
+        val result = loading.finishOlderLoad(Result.success(older))
+
+        assertEquals(messages(52..149), result.messages)
+        assertEquals(100, result.nextOlderOffset)
+        assertEquals(latest.first().guid, result.historyAnchorGuid)
+        assertFalse(result.loadingOlder)
+    }
+
+    @Test
+    fun olderPageFailureKeepsMessagesAndOffsetForRetryThenShortPageEndsHistory() {
+        val latest = messages(50..99)
+        val initial = ConversationUiState().applyLatestPage(latest)
+        val failure = initial.startOlderLoad().finishOlderLoad(Result.failure(BlueBubblesException("Offline")))
+
+        assertEquals(latest, failure.messages)
+        assertEquals(initial.nextOlderOffset, failure.nextOlderOffset)
+        assertTrue(failure.olderLoadFailed)
+        assertFalse(failure.loadingOlder)
+
+        val retry = failure.startOlderLoad()
+        assertFalse(retry.olderLoadFailed)
+        val result = retry.finishOlderLoad(Result.success(messages(48..49)))
+
+        assertEquals(messages(48..99), result.messages)
+        assertFalse(result.olderLoadFailed)
+        assertNull(result.nextOlderOffset)
+        assertSame(result, result.startOlderLoad())
+    }
+
+    @Test
+    fun shortInitialPageHasNoOlderActionAndEmptyOlderPageEndsHistory() {
+        val short = ConversationUiState().applyLatestPage(messages(48..49))
+        assertNull(short.nextOlderOffset)
+        assertSame(short, short.startOlderLoad())
+
+        val latest = messages(50..99)
+        val result = ConversationUiState().applyLatestPage(latest)
+            .startOlderLoad().finishOlderLoad(Result.success(emptyList()))
+
+        assertEquals(latest, result.messages)
+        assertNull(result.nextOlderOffset)
+        assertSame(result, result.startOlderLoad())
+    }
+
+    @Test
+    fun latestRefreshDoesNotDiscardLoadedHistoryOrReopenEndOfHistory() {
+        val latest = messages(50..99)
+        val loaded = ConversationUiState().applyLatestPage(latest)
+            .startOlderLoad().finishOlderLoad(Result.success(messages(48..49)))
+        val refreshed = loaded.applyLatestPage(messages(51..100))
+
+        assertEquals(messages(48..100), refreshed.messages)
+        assertEquals(latest.first().guid, refreshed.historyAnchorGuid)
+        assertNull(refreshed.nextOlderOffset)
+    }
+
+    private fun messages(range: IntRange): List<Message> =
+        range.map { Message("message-$it", "Message $it", false, "Ada", it.toLong()) }
 }
