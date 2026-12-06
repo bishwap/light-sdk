@@ -20,6 +20,30 @@ import kotlinx.coroutines.test.setMain
 @OptIn(ExperimentalCoroutinesApi::class)
 class NewConversationViewModelTest {
     @Test
+    fun manualRecipientDoesNotNeedContactsAndStillOpensTheComposer() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val store = ViewModelStore()
+        try {
+            val viewModel = NewConversationViewModel(object : DataStore<Preferences> {
+                override val data = flowOf(preferencesOf())
+                override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
+                    error("Unexpected preferences write")
+            }) { _, _ -> error("Opening the composer must not send a message") }
+            store.put("newConversation", viewModel)
+
+            viewModel.submitAddress(" ")
+            assertEquals(NewConversationStep.Address, viewModel.uiState.value.step)
+
+            viewModel.submitAddress("  manual@example.test  ")
+            assertEquals(NewConversationStep.Body("manual@example.test"), viewModel.uiState.value.step)
+            assertEquals("", viewModel.messageDraft.text.toString())
+        } finally {
+            store.clear()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
     fun rejectedNewChatReturnsToTheSameDraftAndCanBeEditedAndSent() = runTest {
         val requests = mutableListOf<Pair<String, String>>()
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
