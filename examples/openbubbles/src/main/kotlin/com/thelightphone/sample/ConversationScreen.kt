@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.TextAlign
 import androidx.datastore.core.DataStore
@@ -43,6 +44,8 @@ import com.thelightphone.sdk.ui.LightTopBar
 import com.thelightphone.sdk.ui.LightTopBarCenter
 import com.thelightphone.sdk.ui.gridUnitsAsDp
 import java.io.IOException
+import java.time.Clock
+import java.time.ZoneId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -330,6 +333,9 @@ class ConversationScreen(
 
     @Composable
     private fun ThreadContent(state: ConversationUiState) {
+        val locale = LocalConfiguration.current.locales[0]
+        val zone = ZoneId.systemDefault()
+        val timestampFormatter = remember(locale, zone) { MessageTimestampFormatter(locale, Clock.system(zone)) }
         val scrollState = rememberScrollState()
         val anchorIndex = state.messages.indexOfFirst { it.guid == state.historyAnchorGuid }
             .coerceAtLeast(0)
@@ -390,9 +396,13 @@ class ConversationScreen(
                             },
                         ) {
                             Column(modifier = Modifier.onSizeChanged { measuredOlderHeight = it.height }) {
-                                state.messages.take(anchorIndex).forEach { MessageBubble(it) }
+                                state.messages.take(anchorIndex).forEach {
+                                    MessageBubble(it, timestampFormatter.format(it.timestampMillis))
+                                }
                             }
-                            state.messages.drop(anchorIndex).forEach { MessageBubble(it) }
+                            state.messages.drop(anchorIndex).forEach {
+                                MessageBubble(it, timestampFormatter.format(it.timestampMillis))
+                            }
                         }
                     }
                 }
@@ -455,15 +465,16 @@ class ConversationScreen(
 }
 
 @Composable
-private fun MessageBubble(message: Message) {
+private fun MessageBubble(message: Message, timestamp: String?) {
     val alignment = if (message.isFromMe) TextAlign.End else TextAlign.Start
+    val sender = message.sender.ifBlank { "Unknown" }
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 0.5f.gridUnitsAsDp()),
     ) {
         LightText(
-            text = message.sender.ifBlank { "Unknown" },
+            text = if (timestamp == null) sender else "$sender · $timestamp",
             variant = LightTextVariant.Detail,
             lighten = true,
             align = alignment,
