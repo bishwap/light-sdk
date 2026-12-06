@@ -1,5 +1,10 @@
 package com.thelightphone.sample
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -117,37 +122,59 @@ class ConversationUiStateTest {
     }
 
     @Test
-    fun sendingAnUnsentDraftKeepsItOnFailureAndClearsItOnSuccess() {
+    fun sendingAnUnsentDraftKeepsItOnFailureAndClearsItOnSuccess() = runTest {
         val drafts = ReplyDrafts()
         val open = drafts.restore("first").openComposer()
         val saved = drafts.closeComposer("first", open, "Unsent reply")
-        val pending = drafts.startSend("first", saved.openComposer(), "Edited reply")
-
-        assertSame(pending, drafts.closeComposer("first", pending, "Edited reply"))
         val failure = Result.failure<Message>(BlueBubblesException("Try again later"))
-        drafts.finishSend("first", pending, failure)
+        val (pending, failedRequest) = checkNotNull(
+            drafts.startSend(backgroundScope, "first", saved.openComposer(), "Edited reply") { failure },
+        )
+        assertSame(pending, drafts.closeComposer("first", pending, "Edited reply"))
+        failedRequest.await()
         val retry = drafts.restore("first").openComposer()
         assertEquals("Edited reply", retry.replyDraft)
 
         val sent = Message("sent", "Edited reply", true, "Me", 2L)
-        val retryPending = drafts.startSend("first", retry, retry.replyDraft)
-        drafts.finishSend("first", retryPending, Result.success(sent))
+        val (_, retryRequest) = checkNotNull(
+            drafts.startSend(backgroundScope, "first", retry, retry.replyDraft) { Result.success(sent) },
+        )
+        retryRequest.await()
         assertEquals("", drafts.restore("first").openComposer().replyDraft)
     }
 
     @Test
-    fun reopeningBeforeSendCompletesRestoresSubmittedTextAsUnconfirmed() {
+    fun leavingThreadDoesNotCancelSendOrOfferAlreadySubmittedTextAsADraft() = runTest {
         val drafts = ReplyDrafts()
         val open = drafts.restore("first").openComposer()
         val saved = drafts.closeComposer("first", open, "Old draft")
         val submitted = "  Edited reply\n"
-        val pending = drafts.startSend("first", saved.openComposer(), submitted)
+        val serverAccepted = CompletableDeferred<Unit>()
+        val serverResponse = CompletableDeferred<Result<Message>>()
+        val (pending, request) = checkNotNull(
+            drafts.startSend(backgroundScope, "first", saved.openComposer(), submitted) {
+                assertEquals(submitted.trim(), it)
+                serverAccepted.complete(Unit)
+                serverResponse.await()
+            },
+        )
+        val screen = launch(start = CoroutineStart.UNDISPATCHED) { request.await() }
+        request.start()
+        serverAccepted.await()
+        screen.cancelAndJoin()
 
         assertEquals(ReplySendState.Sending(submitted), pending.reply)
         val reopened = drafts.restore("first")
-        assertEquals(ReplySendState.Failed(submitted), reopened.reply)
-        assertEquals(submitted, reopened.openComposer().replyDraft)
+        assertSame(request, drafts.pendingSend("first"))
+        assertEquals(ReplySendState.Sending(submitted), reopened.reply)
+        assertSame(reopened, reopened.openComposer())
         assertEquals(ReplySendState.Ready, drafts.restore("second").reply)
+
+        val sent = Message("sent", submitted.trim(), true, "Me", 2L)
+        serverResponse.complete(Result.success(sent))
+        assertEquals(sent, request.await().getOrThrow())
+        assertEquals(ReplySendState.Ready, drafts.restore("first").reply)
+        assertNull(drafts.pendingSend("first"))
     }
 
     @Test

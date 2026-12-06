@@ -48,6 +48,13 @@ import com.thelightphone.sdk.ui.gridUnitsAsDp
 import java.io.IOException
 import java.time.Clock
 import java.time.ZoneId
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -174,25 +181,62 @@ private fun List<Message>.olderCursor(previous: OlderPageCursor? = null): OlderP
 
 internal class ReplyDrafts {
     private val drafts = mutableMapOf<String, ReplySendState>()
+    private val pendingSends = mutableMapOf<String, Deferred<Result<Message>>>()
 
+    @Synchronized
     fun clearIfServerChanged(previousUrl: String, newUrl: String) {
-        if (previousUrl != newUrl) drafts.clear()
+        if (previousUrl == newUrl) return
+        drafts.clear()
+        pendingSends.values.forEach { it.cancel() }
+        pendingSends.clear()
     }
 
+    @Synchronized
     fun restore(chatGuid: String): ConversationUiState =
         ConversationUiState(reply = drafts[chatGuid] ?: ReplySendState.Ready)
 
+    @Synchronized
+    fun pendingSend(chatGuid: String): Deferred<Result<Message>>? = pendingSends[chatGuid]
+
+    @Synchronized
     fun closeComposer(chatGuid: String, state: ConversationUiState, draft: String): ConversationUiState =
         save(chatGuid, state, state.closeComposer(draft))
 
-    fun startSend(chatGuid: String, state: ConversationUiState, draft: String): ConversationUiState =
-        save(chatGuid, state, state.startSend(draft))
+    @Synchronized
+    fun startSend(
+        scope: CoroutineScope,
+        chatGuid: String,
+        state: ConversationUiState,
+        draft: String,
+        send: suspend (String) -> Result<Message>,
+    ): Pair<ConversationUiState, Deferred<Result<Message>>>? {
+        if (chatGuid in pendingSends) return null
+        val next = state.startSend(draft)
+        if (next === state) return null
+        val sending = next.reply as ReplySendState.Sending
+        val request = scope.async(start = CoroutineStart.LAZY) {
+            val result = send(sending.draft.trim())
+            completePendingSend(chatGuid, next, result)
+            result
+        }
+        save(chatGuid, state, next)
+        pendingSends[chatGuid] = request
+        return next to request
+    }
 
+    @Synchronized
     fun finishSend(
         chatGuid: String,
         state: ConversationUiState,
         result: Result<Message>,
     ): ConversationUiState = save(chatGuid, state, state.finishSend(result))
+
+    @Synchronized
+    private fun completePendingSend(chatGuid: String, state: ConversationUiState, result: Result<Message>) {
+        if (drafts[chatGuid] !== state.reply) return
+        pendingSends.remove(chatGuid)
+        finishSend(chatGuid, state, result)
+    }
 
     private fun save(
         chatGuid: String,
@@ -201,15 +245,15 @@ internal class ReplyDrafts {
     ): ConversationUiState {
         if (updated === state) return state
         when (val reply = updated.reply) {
-            is ReplySendState.Draft, is ReplySendState.Failed -> drafts[chatGuid] = reply
+            is ReplySendState.Draft, is ReplySendState.Failed, is ReplySendState.Sending -> drafts[chatGuid] = reply
             ReplySendState.Ready -> drafts.remove(chatGuid)
-            is ReplySendState.Sending -> drafts[chatGuid] = ReplySendState.Failed(reply.draft)
         }
         return updated
     }
 }
 
 internal val replyDrafts = ReplyDrafts()
+private val replySendScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
 class ConversationViewModel(
     dataStore: DataStore<Preferences>,
@@ -225,6 +269,7 @@ class ConversationViewModel(
     val title: String get() = conversation.title
 
     init {
+        replyDrafts.pendingSend(conversation.guid)?.let(::watchSend)
         viewModelScope.launch {
             PushBus.incoming.collect { refresh() }
         }
@@ -285,24 +330,38 @@ class ConversationViewModel(
     }
 
     fun send(text: String) {
-        val current = _uiState.value
-        val next = replyDrafts.startSend(conversation.guid, current, text)
-        if (next === current) return
+        val (next, request) = replyDrafts.startSend(
+            replySendScope, conversation.guid, _uiState.value, text, ::sendReply,
+        ) ?: return
         _uiState.value = next
-        val pending = next.reply as? ReplySendState.Sending ?: return
+        request.start()
+        watchSend(request)
+    }
+
+    private fun watchSend(request: Deferred<Result<Message>>) {
         viewModelScope.launch {
-            val result = try {
-                if (session.awaitCredentials().isConfigured) {
-                    session.client.sendMessage(conversation.guid, pending.draft.trim())
-                } else {
-                    Result.failure(BlueBubblesException(NOT_CONFIGURED_MESSAGE))
-                }
-            } catch (error: IOException) {
-                Result.failure(error)
-            }
-            _uiState.value = replyDrafts.finishSend(conversation.guid, _uiState.value, result)
+            val result = request.await()
+            _uiState.update { it.finishSend(result) }
             if (result.isSuccess) refresh()
         }
+    }
+
+    private suspend fun sendReply(text: String): Result<Message> = try {
+        val credentials = session.awaitCredentials()
+        if (!credentials.isConfigured) {
+            Result.failure(BlueBubblesException(NOT_CONFIGURED_MESSAGE))
+        } else {
+            val client = BlueBubblesClient { credentials }
+            try {
+                client.sendMessage(conversation.guid, text)
+            } finally {
+                client.close()
+            }
+        }
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        Result.failure(error)
     }
 
     override fun onCleared() {
