@@ -120,7 +120,7 @@ internal class ContactPickerScreen(sealedActivity: SealedLightActivity) :
                             loadingDetails = true
                             detailStatus = "Loading recipient…"
                             scope.launch {
-                                val selection = source.select(contact)
+                                val selection = source.select(contact, contacts)
                                 loadingDetails = false
                                 detailStatus = null
                                 if (!active) return@launch
@@ -130,7 +130,7 @@ internal class ContactPickerScreen(sealedActivity: SealedLightActivity) :
                                     ContactSelection.Unavailable ->
                                         detailStatus = "Couldn’t load this contact. Try again or choose another."
                                     is ContactSelection.Single -> goBack(ContactPickerResult.Address(selection.address.value))
-                                    is ContactSelection.Multiple -> navigateTo(
+                                    is ContactSelection.Choose -> navigateTo(
                                         { ContactAddressPickerScreen(it, contact.name, selection.addresses) },
                                     ) { address -> goBack(ContactPickerResult.Address(address)) }
                                 }
@@ -178,7 +178,7 @@ private class ContactAddressPickerScreen(
     @Composable
     override fun Content() {
         PickerLayout(name, onBack = { goBack() }) {
-            PickerStatus("Choose a phone number or email.")
+            PickerStatus(if (addresses.size == 1) "Confirm this recipient." else "Choose a phone number or email.")
             LightScrollView(
                 modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 1f.gridUnitsAsDp()),
             ) {

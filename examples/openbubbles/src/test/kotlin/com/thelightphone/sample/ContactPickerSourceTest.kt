@@ -52,7 +52,7 @@ class ContactPickerSourceTest {
     @Test
     fun contactWithoutPhoneOrEmailHasNoAddress() = runTest {
         val source = source { details(phones = listOf(LabeledValue("Home", " "))) }
-        assertEquals(ContactSelection.NoAddress, source.select(ada))
+        assertEquals(ContactSelection.NoAddress, source.select(ada, listOf(ada)))
     }
 
     @Test
@@ -63,7 +63,7 @@ class ContactPickerSourceTest {
         }
         assertEquals(
             ContactSelection.Single(ContactAddress("+1 555 0100", "Mobile")),
-            source.select(ada),
+            source.select(ada, listOf(ada)),
         )
     }
 
@@ -82,7 +82,7 @@ class ContactPickerSourceTest {
         }
 
         assertEquals(
-            ContactSelection.Multiple(
+            ContactSelection.Choose(
                 listOf(
                     ContactAddress("+15550100", "Mobile"),
                     ContactAddress("+15550101", "Work"),
@@ -90,15 +90,27 @@ class ContactPickerSourceTest {
                     ContactAddress("ada@work.example", "Work"),
                 ),
             ),
-            source.select(ada),
+            source.select(ada, listOf(ada)),
         )
     }
 
     @Test
+    fun aSingleAddressRequiresConfirmationWhenAnotherContactSharesTheNormalizedName() = runTest {
+        val otherAda = LightContacts.Contact(19L, "  aDA ")
+        val grace = LightContacts.Contact(21L, "Grace")
+        val address = ContactAddress("ada@example.test", "Home")
+        val source = source { details(emails = listOf(LabeledValue(address.label, address.value))) }
+
+        assertEquals(ContactSelection.Choose(listOf(address)), source.select(ada, listOf(ada, otherAda)))
+        assertEquals(ContactSelection.Single(address), source.select(ada, listOf(ada, grace)))
+    }
+
+    @Test
     fun missingOrUnreadableContactReturnsAnUnavailableSelection() = runTest {
-        assertEquals(ContactSelection.Unavailable, source { null }.select(ada))
-        assertEquals(ContactSelection.Unavailable, source { error("Provider unavailable") }.select(ada))
-        assertFailsWith<CancellationException> { source { throw CancellationException() }.select(ada) }
+        val contacts = listOf(ada)
+        assertEquals(ContactSelection.Unavailable, source { null }.select(ada, contacts))
+        assertEquals(ContactSelection.Unavailable, source { error("Provider unavailable") }.select(ada, contacts))
+        assertFailsWith<CancellationException> { source { throw CancellationException() }.select(ada, contacts) }
     }
 
     private fun source(loadDetails: suspend (Long) -> LightContacts.Details?) =

@@ -17,7 +17,7 @@ internal sealed interface ContactSelection {
     data object NoAddress : ContactSelection
     data object Unavailable : ContactSelection
     data class Single(val address: ContactAddress) : ContactSelection
-    data class Multiple(val addresses: List<ContactAddress>) : ContactSelection
+    data class Choose(val addresses: List<ContactAddress>) : ContactSelection
 }
 
 internal class ContactPickerSource(
@@ -37,7 +37,10 @@ internal class ContactPickerSource(
         ContactDirectory.Unavailable
     }
 
-    suspend fun select(contact: LightContacts.Contact): ContactSelection {
+    suspend fun select(
+        contact: LightContacts.Contact,
+        contacts: List<LightContacts.Contact>,
+    ): ContactSelection {
         return try {
             val details = loadDetails(contact.id) ?: return ContactSelection.Unavailable
             val addresses = (details.phones + details.emails).mapNotNull {
@@ -46,10 +49,13 @@ internal class ContactPickerSource(
             }.groupBy { it.value }.values.map { duplicates ->
                 duplicates.firstOrNull { it.label.isNotEmpty() } ?: duplicates.first()
             }
-            when (addresses.size) {
-                0 -> ContactSelection.NoAddress
-                1 -> ContactSelection.Single(addresses.single())
-                else -> ContactSelection.Multiple(addresses)
+            val hasSameName = contacts.any {
+                it.id != contact.id && it.name.trim().equals(contact.name.trim(), ignoreCase = true)
+            }
+            when {
+                addresses.isEmpty() -> ContactSelection.NoAddress
+                addresses.size == 1 && !hasSameName -> ContactSelection.Single(addresses.single())
+                else -> ContactSelection.Choose(addresses)
             }
         } catch (error: CancellationException) {
             throw error
