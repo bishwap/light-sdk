@@ -290,6 +290,36 @@ class HomeScreenViewModelTest {
     }
 
     @Test
+    fun followUpSendsRawReplyWithoutTheTokenLimitNotice() = runTest {
+        val captured = mutableListOf<List<ClaudeMessage>>()
+        val prefs = preferencesOf(AskClaudePreferences.ANTHROPIC_API_KEY to "sk-test-key")
+        val rawReply = " Partial reply "
+        withViewModel(
+            keys = flowOf(prefs),
+            sendRequest = { _, request ->
+                captured += request.messages
+                formatClaudeResponse(
+                    question = request.messages.last().content,
+                    parsed = ClaudeResponse(
+                        content = listOf(ClaudeContentBlock(type = "text", text = rawReply)),
+                        stopReason = "max_tokens",
+                    ),
+                )
+            },
+        ) { viewModel ->
+            viewModel.questionState.edit { append("First") }
+            viewModel.ask()
+            runCurrent()
+            viewModel.followUp()
+            viewModel.questionState.edit { append("Follow up") }
+            viewModel.ask()
+            runCurrent()
+
+            assertEquals(ClaudeMessage("assistant", rawReply), captured.last()[1])
+        }
+    }
+
+    @Test
     fun formatClaudeResponseMarksTruncatedAnswersAndEmptyMaxTokens() {
         val truncatedAnswer = formatClaudeResponse(
             question = "Hard question",
@@ -301,13 +331,9 @@ class HomeScreenViewModelTest {
                 stopReason = "max_tokens",
             ),
         )
-        assertEquals(
-            HomeScreenViewModel.State.Answer(
-                question = "Hard question",
-                text = "Partial reply\n\n[Response reached the token limit.]",
-            ),
-            truncatedAnswer,
-        )
+        assertIs<HomeScreenViewModel.State.Answer>(truncatedAnswer)
+        assertEquals("Hard question", truncatedAnswer.question)
+        assertEquals("Partial reply\n\n[Response reached the token limit.]", truncatedAnswer.displayText)
 
         val emptyMaxTokens = formatClaudeResponse(
             question = "Hard question",

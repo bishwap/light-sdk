@@ -100,18 +100,13 @@ internal fun formatClaudeResponse(question: String, parsed: ClaudeResponse): Hom
     val answer = parsed.content
         .filter { it.type == "text" }
         .joinToString("\n") { it.text }
-        .trim()
     val truncated = parsed.stopReason == "max_tokens"
     return when {
-        answer.isEmpty() && truncated -> HomeScreenViewModel.State.Error(
+        answer.isBlank() && truncated -> HomeScreenViewModel.State.Error(
             "Claude reached the response limit before replying. Try a shorter question or a faster model.",
         )
-        answer.isEmpty() -> HomeScreenViewModel.State.Error("Claude returned an empty response.")
-        truncated -> HomeScreenViewModel.State.Answer(
-            question = question,
-            text = "$answer\n\n[Response reached the token limit.]",
-        )
-        else -> HomeScreenViewModel.State.Answer(question = question, text = answer)
+        answer.isBlank() -> HomeScreenViewModel.State.Error("Claude returned an empty response.")
+        else -> HomeScreenViewModel.State.Answer(question, answer, truncated)
     }
 }
 
@@ -136,7 +131,14 @@ class HomeScreenViewModel internal constructor(
     sealed class State {
         data object Idle : State()
         data class Loading(val question: String) : State()
-        data class Answer(val question: String, val text: String) : State()
+        data class Answer(val question: String, val rawText: String, val truncated: Boolean = false) : State() {
+            val displayText: String
+                get() = if (truncated) {
+                    "${rawText.trim()}\n\n[Response reached the token limit.]"
+                } else {
+                    rawText.trim()
+                }
+        }
         data class Error(val message: String) : State()
     }
 
@@ -208,7 +210,7 @@ class HomeScreenViewModel internal constructor(
             ensureActive()
             if (result is State.Answer) {
                 lastAnswer = result
-                context = (messages + ClaudeMessage(role = "assistant", content = result.text))
+                context = (messages + ClaudeMessage(role = "assistant", content = result.rawText))
                     .takeLast(MAX_CONTEXT_TURNS * 2)
             }
             _state.value = result
@@ -280,7 +282,7 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
 
                     is HomeScreenViewModel.State.Answer -> AnswerContent(
                         question = s.question,
-                        answer = s.text,
+                        answer = s.displayText,
                     )
 
                     is HomeScreenViewModel.State.Error -> ErrorContent(message = s.message)
