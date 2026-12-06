@@ -32,6 +32,28 @@ class ConversationUiStateTest {
     }
 
     @Test
+    fun failedDraftIsRestoredOnlyForItsChatAndClearedAfterSuccess() {
+        val drafts = FailedReplyDrafts()
+        val failedSend = Result.failure<Message>(BlueBubblesException("Try again later"))
+        val firstPending = drafts.restore("first").openComposer().startSend("First draft")
+        val secondPending = drafts.restore("second").openComposer().startSend("Second draft")
+        drafts.finishSend("first", firstPending, failedSend)
+        drafts.finishSend("second", secondPending, failedSend)
+
+        val reopened = drafts.restore("first")
+        assertEquals(ReplySendState.Failed("First draft"), reopened.reply)
+        assertEquals("First draft", reopened.openComposer().replyDraft)
+        assertEquals(ReplySendState.Ready, drafts.restore("other").reply)
+
+        val retry = reopened.openComposer().startSend("Edited draft")
+        val sent = Message("sent", "Edited draft", true, "Me", 2L)
+        drafts.finishSend("first", retry, Result.success(sent))
+
+        assertEquals(ReplySendState.Ready, drafts.restore("first").reply)
+        assertEquals(ReplySendState.Failed("Second draft"), drafts.restore("second").reply)
+    }
+
+    @Test
     fun pendingReplyRejectsAnotherSendAndCannotReopenComposer() {
         val pending = ConversationUiState().openComposer().startSend("First")
 

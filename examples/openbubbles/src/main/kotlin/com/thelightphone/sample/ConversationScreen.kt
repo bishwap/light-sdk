@@ -79,6 +79,31 @@ data class ConversationUiState(
     }
 }
 
+internal class FailedReplyDrafts {
+    private val drafts = mutableMapOf<String, ReplySendState.Failed>()
+
+    fun restore(chatGuid: String): ConversationUiState =
+        ConversationUiState(reply = drafts[chatGuid] ?: ReplySendState.Ready)
+
+    fun finishSend(
+        chatGuid: String,
+        state: ConversationUiState,
+        result: Result<Message>,
+    ): ConversationUiState {
+        val updated = state.finishSend(result)
+        if (updated === state) return state
+        val failed = updated.reply as? ReplySendState.Failed
+        if (failed != null) {
+            drafts[chatGuid] = failed
+        } else {
+            drafts.remove(chatGuid)
+        }
+        return updated
+    }
+}
+
+private val failedReplyDrafts = FailedReplyDrafts()
+
 class ConversationViewModel(
     dataStore: DataStore<Preferences>,
     private val conversation: Conversation,
@@ -86,7 +111,7 @@ class ConversationViewModel(
 
     private val session = ServerSession(dataStore, viewModelScope)
 
-    private val _uiState = MutableStateFlow(ConversationUiState())
+    private val _uiState = MutableStateFlow(failedReplyDrafts.restore(conversation.guid))
     val uiState: StateFlow<ConversationUiState> = _uiState.asStateFlow()
 
     val title: String get() = conversation.title
@@ -155,7 +180,7 @@ class ConversationViewModel(
             } catch (error: IOException) {
                 Result.failure(error)
             }
-            _uiState.update { it.finishSend(result) }
+            _uiState.value = failedReplyDrafts.finishSend(conversation.guid, _uiState.value, result)
             if (result.isSuccess) refresh()
         }
     }
