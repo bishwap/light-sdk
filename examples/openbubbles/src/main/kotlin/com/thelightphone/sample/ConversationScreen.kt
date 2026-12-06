@@ -57,13 +57,15 @@ sealed interface ReplySendState {
     data class Failed(val draft: String) : ReplySendState
 }
 
+data class OlderPageCursor(val beforeMillis: Long, val limit: Int = MESSAGE_PAGE_SIZE)
+
 data class ConversationUiState(
     val messages: List<Message> = emptyList(),
     val status: String? = "Loading messages…",
     val composing: Boolean = false,
     val reply: ReplySendState = ReplySendState.Ready,
     val composerSession: Int = 0,
-    val nextOlderOffset: Int? = null,
+    val nextOlderPage: OlderPageCursor? = null,
     val loadingOlder: Boolean = false,
     val olderLoadFailed: Boolean = false,
     val historyAnchorGuid: String? = null,
@@ -81,26 +83,26 @@ data class ConversationUiState(
         return copy(
             messages = updated,
             status = if (updated.isEmpty()) "No messages in this thread." else null,
-            nextOlderOffset = if (overlapsHistory) nextOlderOffset else page.nextOffset(0),
+            nextOlderPage = if (overlapsHistory) nextOlderPage else page.olderCursor(),
             olderLoadFailed = if (overlapsHistory) olderLoadFailed else false,
             historyAnchorGuid = if (overlapsHistory) historyAnchorGuid else null,
         )
     }
 
     internal fun startOlderLoad(): ConversationUiState =
-        if (nextOlderOffset == null || loadingOlder) this
+        if (nextOlderPage == null || loadingOlder) this
         else copy(loadingOlder = true, olderLoadFailed = false)
 
     internal fun finishOlderLoad(result: Result<List<Message>>): ConversationUiState {
         if (!loadingOlder) return this
-        val offset = nextOlderOffset ?: return copy(loadingOlder = false)
+        val cursor = nextOlderPage ?: return copy(loadingOlder = false)
         return result.fold(
             onSuccess = { page ->
                 val existingGuids = messages.mapTo(mutableSetOf()) { it.guid }
                 val older = page.filter { existingGuids.add(it.guid) }
                 copy(
                     messages = (older + messages).sortedBy { it.timestampMillis },
-                    nextOlderOffset = page.nextOffset(offset),
+                    nextOlderPage = page.olderCursor(cursor),
                     loadingOlder = false,
                     historyAnchorGuid = historyAnchorGuid ?: messages.firstOrNull()?.guid,
                 )
@@ -128,8 +130,21 @@ data class ConversationUiState(
     }
 }
 
-private fun List<Message>.nextOffset(offset: Int): Int? =
-    if (size >= MESSAGE_PAGE_SIZE) offset + size else null
+private fun List<Message>.olderCursor(previous: OlderPageCursor? = null): OlderPageCursor? {
+    if (size < (previous?.limit ?: MESSAGE_PAGE_SIZE)) return null
+
+    // BlueBubbles serializes milliseconds but compares the underlying nanoseconds.
+    val beforeMillis = minOf { it.timestampMillis } + 1
+    if (previous == null || beforeMillis < previous.beforeMillis) return OlderPageCursor(beforeMillis)
+
+    // Keep the boundary inclusive when a full page shares the same timestamp.
+    val maxServerLimit = 1000
+    return when {
+        previous.limit < maxServerLimit -> previous.copy(limit = (previous.limit * 2).coerceAtMost(maxServerLimit))
+        previous.beforeMillis > 1 -> OlderPageCursor(previous.beforeMillis - 1)
+        else -> null
+    }
+}
 
 internal class FailedReplyDrafts {
     private val drafts = mutableMapOf<String, ReplySendState.Failed>()
@@ -213,13 +228,13 @@ class ConversationViewModel(
         _uiState.value = loading
         viewModelScope.launch {
             historyRequests.withLock {
-                val offset = _uiState.value.nextOlderOffset
+                val cursor = _uiState.value.nextOlderPage
                 val result = try {
                     when {
-                        offset == null -> Result.success(emptyList())
+                        cursor == null -> Result.success(emptyList())
                         !session.awaitCredentials().isConfigured ->
                             Result.failure(BlueBubblesException(NOT_CONFIGURED_MESSAGE))
-                        else -> session.client.fetchMessages(conversation.guid, offset)
+                        else -> session.client.fetchMessages(conversation.guid, cursor.beforeMillis, cursor.limit)
                     }
                 } catch (error: IOException) {
                     Result.failure(error)
@@ -402,8 +417,8 @@ class ConversationScreen(
             }
             val historyButtonLabel = when {
                 state.loadingOlder -> "LOADING…"
-                state.olderLoadFailed && state.nextOlderOffset != null -> "RETRY OLDER"
-                state.nextOlderOffset != null -> "LOAD OLDER"
+                state.olderLoadFailed && state.nextOlderPage != null -> "RETRY OLDER"
+                state.nextOlderPage != null -> "LOAD OLDER"
                 state.historyAnchorGuid != null -> "START OF THREAD"
                 else -> null
             }
@@ -419,7 +434,7 @@ class ConversationScreen(
                         add(
                             LightBarButton.Text(
                                 text = label,
-                                enabled = !state.loadingOlder && state.nextOlderOffset != null,
+                                enabled = !state.loadingOlder && state.nextOlderPage != null,
                                 onClick = viewModel::loadOlder,
                             ),
                         )

@@ -78,30 +78,30 @@ class ConversationUiStateTest {
     }
 
     @Test
-    fun olderPagesMergeInOrderAndAdvanceByRawPageSizeEvenWithDuplicates() {
+    fun olderPagesMergeInOrderAndAdvanceTheCursorEvenWithDuplicates() {
         val latest = messages(100..149)
         val older = messages(52..99) + listOf(latest.first(), latest.first())
         val initial = ConversationUiState().applyLatestPage(latest)
         val loading = initial.startOlderLoad()
 
-        assertEquals(50, initial.nextOlderOffset)
+        assertEquals(OlderPageCursor(101), initial.nextOlderPage)
         assertSame(loading, loading.startOlderLoad())
         val result = loading.finishOlderLoad(Result.success(older))
 
         assertEquals(messages(52..149), result.messages)
-        assertEquals(100, result.nextOlderOffset)
+        assertEquals(OlderPageCursor(53), result.nextOlderPage)
         assertEquals(latest.first().guid, result.historyAnchorGuid)
         assertFalse(result.loadingOlder)
     }
 
     @Test
-    fun olderPageFailureKeepsMessagesAndOffsetForRetryThenShortPageEndsHistory() {
+    fun olderPageFailureKeepsMessagesAndCursorForRetryThenShortPageEndsHistory() {
         val latest = messages(50..99)
         val initial = ConversationUiState().applyLatestPage(latest)
         val failure = initial.startOlderLoad().finishOlderLoad(Result.failure(BlueBubblesException("Offline")))
 
         assertEquals(latest, failure.messages)
-        assertEquals(initial.nextOlderOffset, failure.nextOlderOffset)
+        assertEquals(initial.nextOlderPage, failure.nextOlderPage)
         assertTrue(failure.olderLoadFailed)
         assertFalse(failure.loadingOlder)
 
@@ -111,14 +111,14 @@ class ConversationUiStateTest {
 
         assertEquals(messages(48..99), result.messages)
         assertFalse(result.olderLoadFailed)
-        assertNull(result.nextOlderOffset)
+        assertNull(result.nextOlderPage)
         assertSame(result, result.startOlderLoad())
     }
 
     @Test
     fun shortInitialPageHasNoOlderActionAndEmptyOlderPageEndsHistory() {
         val short = ConversationUiState().applyLatestPage(messages(48..49))
-        assertNull(short.nextOlderOffset)
+        assertNull(short.nextOlderPage)
         assertSame(short, short.startOlderLoad())
 
         val latest = messages(50..99)
@@ -126,7 +126,7 @@ class ConversationUiStateTest {
             .startOlderLoad().finishOlderLoad(Result.success(emptyList()))
 
         assertEquals(latest, result.messages)
-        assertNull(result.nextOlderOffset)
+        assertNull(result.nextOlderPage)
         assertSame(result, result.startOlderLoad())
     }
 
@@ -139,22 +139,49 @@ class ConversationUiStateTest {
 
         assertEquals(messages(48..100), refreshed.messages)
         assertEquals(latest.first().guid, refreshed.historyAnchorGuid)
-        assertNull(refreshed.nextOlderOffset)
+        assertNull(refreshed.nextOlderPage)
     }
 
     @Test
     fun disjointLatestRefreshRestartsPagingAcrossTheGap() {
         val exhausted = ConversationUiState().applyLatestPage(messages(50..99))
             .startOlderLoad().finishOlderLoad(Result.success(messages(48..49)))
-        assertNull(exhausted.nextOlderOffset)
+        assertNull(exhausted.nextOlderPage)
 
         val refreshed = exhausted.applyLatestPage(messages(110..159))
         assertEquals(messages(110..159), refreshed.messages)
         assertNull(refreshed.historyAnchorGuid)
-        assertEquals(50, refreshed.nextOlderOffset)
+        assertEquals(OlderPageCursor(111), refreshed.nextOlderPage)
 
         val recovered = refreshed.startOlderLoad().finishOlderLoad(Result.success(messages(60..109)))
         assertEquals(messages(60..159), recovered.messages)
+    }
+
+    @Test
+    fun deletionInTheLatestPageDoesNotSkipAnUnseenMessage() {
+        val initial = ConversationUiState().applyLatestPage(messages(100..149))
+        val cursor = checkNotNull(initial.nextOlderPage)
+        val serverAfterDeletion = messages(50..149).filterNot { it.timestampMillis == 120L }
+        val olderPage = serverAfterDeletion.asReversed()
+            .filter { it.timestampMillis <= cursor.beforeMillis }
+            .take(cursor.limit).asReversed()
+        val result = initial.startOlderLoad().finishOlderLoad(Result.success(olderPage))
+
+        assertEquals(messages(52..149), result.messages)
+        assertTrue(result.messages.any { it.guid == "message-99" })
+        assertEquals(OlderPageCursor(53), result.nextOlderPage)
+    }
+
+    @Test
+    fun fullTimestampBoundaryWidensTheQueryInsteadOfSkippingTiedMessages() {
+        val tied = messages(1..51).map { it.copy(timestampMillis = 100L) }
+        val initial = ConversationUiState().applyLatestPage(tied.takeLast(50))
+        val repeated = initial.startOlderLoad().finishOlderLoad(Result.success(tied.takeLast(50)))
+        assertEquals(OlderPageCursor(101, limit = 100), repeated.nextOlderPage)
+
+        val result = repeated.startOlderLoad().finishOlderLoad(Result.success(tied))
+        assertEquals(tied.toSet(), result.messages.toSet())
+        assertNull(result.nextOlderPage)
     }
 
     private fun messages(range: IntRange): List<Message> =

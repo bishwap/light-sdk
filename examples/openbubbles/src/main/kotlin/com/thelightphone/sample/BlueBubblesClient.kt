@@ -77,11 +77,15 @@ class BlueBubblesClient(private val credentials: () -> ServerCredentials) {
             .sortedByDescending { it.timestampMillis }
     }
 
-    suspend fun fetchMessages(chatGuid: String, offset: Int = 0): Result<List<Message>> = call {
+    suspend fun fetchMessages(
+        chatGuid: String,
+        beforeMillis: Long? = null,
+        limit: Int = MESSAGE_PAGE_SIZE,
+    ): Result<List<Message>> = call {
         val response = client.get(url("chat/$chatGuid/message")) {
             auth()
-            parameter("limit", MESSAGE_PAGE_SIZE)
-            parameter("offset", offset)
+            parameter("limit", limit)
+            beforeMillis?.let { parameter("before", it) }
             parameter("with", "handle,attachment")
             parameter("sort", "DESC")
         }
