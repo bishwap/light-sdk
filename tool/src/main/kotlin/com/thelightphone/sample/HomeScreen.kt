@@ -59,6 +59,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 private const val CLAUDE_MAX_TOKENS = 8192
+private const val MAX_CONTEXT_TURNS = 4
 private const val CLAUDE_MESSAGES_URL = "https://api.anthropic.com/v1/messages"
 private const val ANTHROPIC_VERSION = "2023-06-01"
 private const val CLAUDE_REQUEST_TIMEOUT_MILLIS = 60_000L
@@ -144,6 +145,9 @@ class HomeScreenViewModel internal constructor(
     private val _state = MutableStateFlow<State>(State.Idle)
     val state: StateFlow<State> = _state
     private var requestJob: Job? = null
+    private var context = emptyList<ClaudeMessage>()
+    val hasConversationContext: Boolean
+        get() = context.isNotEmpty()
 
     // Hoisted into the ViewModel so the instance survives navigation and reset.
     // The embedded keyboard binds to this state once; recreating it (e.g. via
@@ -151,6 +155,13 @@ class HomeScreenViewModel internal constructor(
     val questionState = TextFieldState()
 
     fun newQuestion() {
+        context = emptyList()
+        questionState.clearText()
+        editQuestion()
+    }
+
+    fun followUp() {
+        if (_state.value !is State.Answer) return
         questionState.clearText()
         editQuestion()
     }
@@ -165,10 +176,11 @@ class HomeScreenViewModel internal constructor(
         val trimmed = questionState.text.toString().trim()
         if (_state.value != State.Idle || trimmed.isEmpty()) return
 
+        val messages = context + ClaudeMessage(role = "user", content = trimmed)
         _state.value = State.Loading(trimmed)
         requestJob = viewModelScope.launch {
             val result = try {
-                requestAnswer(trimmed)
+                requestAnswer(trimmed, messages)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: HttpRequestTimeoutException) {
@@ -177,11 +189,15 @@ class HomeScreenViewModel internal constructor(
                 State.Error(e.message ?: "Unknown error")
             }
             ensureActive()
+            if (result is State.Answer) {
+                context = (messages + ClaudeMessage(role = "assistant", content = result.text))
+                    .takeLast(MAX_CONTEXT_TURNS * 2)
+            }
             _state.value = result
         }
     }
 
-    private suspend fun requestAnswer(question: String): State {
+    private suspend fun requestAnswer(question: String, messages: List<ClaudeMessage>): State {
         val prefs = dataStore.data.first()
         val apiKey = prefs[AskClaudePreferences.ANTHROPIC_API_KEY]?.trim()
         if (apiKey.isNullOrEmpty()) {
@@ -192,7 +208,7 @@ class HomeScreenViewModel internal constructor(
         val request = ClaudeRequest(
             model = model.id,
             maxTokens = CLAUDE_MAX_TOKENS,
-            messages = listOf(ClaudeMessage(role = "user", content = question)),
+            messages = messages,
         )
         sendRequest?.let { return it(apiKey, request) }
 
@@ -259,7 +275,7 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
     private fun QuestionInput() {
         val keyboardOptionsFlow = rememberKeyboardOptions()
         LightTextInputEditor(
-            title = "Ask Claude",
+            title = if (viewModel.hasConversationContext) "Follow up" else "Ask Claude",
             state = viewModel.questionState,
             keyboardOptionsFlow = keyboardOptionsFlow,
             submitLabel = "ASK",
@@ -307,6 +323,11 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
         Column(modifier = Modifier.fillMaxSize()) {
             LightTopBar(
                 center = LightTopBarCenter.Text("Ask Claude"),
+                rightButton = LightBarButton.LightIcon(
+                    icon = LightIcons.SETTINGS,
+                    onClick = { navigateTo(::SettingsScreen) },
+                    contentDescription = "Settings",
+                ),
                 modifier = Modifier.padding(bottom = 0.5f.gridUnitsAsDp()),
             )
             LightScrollView(
@@ -324,12 +345,8 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
             }
             LightBottomBar(
                 items = listOf(
-                    LightBarButton.Text(text = "ASK AGAIN", onClick = viewModel::newQuestion),
-                    LightBarButton.LightIcon(
-                        icon = LightIcons.SETTINGS,
-                        onClick = { navigateTo(::SettingsScreen) },
-                        contentDescription = "Settings",
-                    ),
+                    LightBarButton.Text(text = "NEW QUESTION", onClick = viewModel::newQuestion),
+                    LightBarButton.Text(text = "FOLLOW UP", onClick = viewModel::followUp),
                 ),
             )
         }
