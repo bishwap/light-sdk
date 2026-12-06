@@ -43,12 +43,11 @@ internal class ContactPickerSource(
     ): ContactSelection {
         return try {
             val details = loadDetails(contact.id) ?: return ContactSelection.Unavailable
-            val addresses = (details.phones + details.emails).mapNotNull {
-                val value = it.value.trim().takeIf(String::isNotEmpty) ?: return@mapNotNull null
-                ContactAddress(value, it.label.trim())
-            }.groupBy { it.value }.values.map { duplicates ->
-                duplicates.firstOrNull { it.label.isNotEmpty() } ?: duplicates.first()
+            val phones = details.phones.addressChoices { number ->
+                number.filterNot { it.isWhitespace() || it in "-()." }
             }
+            val emails = details.emails.addressChoices { it.lowercase() }
+            val addresses = phones + emails
             val hasSameName = contacts.any {
                 it.id != contact.id && it.name.trim().equals(contact.name.trim(), ignoreCase = true)
             }
@@ -64,3 +63,11 @@ internal class ContactPickerSource(
         }
     }
 }
+
+private fun List<LightContacts.LabeledValue>.addressChoices(key: (String) -> String): List<ContactAddress> =
+    mapNotNull {
+        val value = it.value.trim().takeIf(String::isNotEmpty) ?: return@mapNotNull null
+        ContactAddress(value, it.label.trim())
+    }.groupBy { key(it.value) }.values.map { duplicates ->
+        duplicates.firstOrNull { it.label.isNotEmpty() } ?: duplicates.first()
+    }

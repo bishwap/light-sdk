@@ -68,6 +68,53 @@ class ContactPickerSourceTest {
     }
 
     @Test
+    fun formattedVariantsOfTheSamePhoneNumberResolveToOneAddress() = runTest {
+        for ((display, duplicate) in listOf(
+            "+1 (555) 123-4567" to "+15551234567",
+            "(555) 123-4567" to "555-123-4567",
+            "555.123.4567" to "5551234567",
+        )) {
+            val source = source {
+                details(phones = listOf(LabeledValue("Mobile", " $display "), LabeledValue("Work", duplicate)))
+            }
+
+            assertEquals(ContactSelection.Single(ContactAddress(display, "Mobile")), source.select(ada, listOf(ada)))
+        }
+    }
+
+    @Test
+    fun phoneDeduplicationPreservesLeadingPlusAndExtensionMarkers() = runTest {
+        val values = listOf("+15551234567", "15551234567", "+15551234568") +
+            listOf(',', ';', '#', '*').map { "+15551234567${it}12" }
+        val source = source {
+            details(
+                phones = values.map { LabeledValue("Work", it) } +
+                    LabeledValue("Home", "+1 (555) 123-4567,12"),
+            )
+        }
+
+        assertEquals(
+            ContactSelection.Choose(values.map { ContactAddress(it, "Work") }),
+            source.select(ada, listOf(ada)),
+        )
+    }
+
+    @Test
+    fun emailDeduplicationIgnoresCaseButPreservesTheDisplayAddress() = runTest {
+        val source = source {
+            details(emails = listOf(
+                LabeledValue("Home", " Ada@Example.test "),
+                LabeledValue("Work", "ada@example.test"),
+            ))
+        }
+
+        assertEquals(
+            ContactSelection.Single(ContactAddress("Ada@Example.test", "Home")),
+            source.select(ada, listOf(ada)),
+        )
+    }
+
+    @Test
     fun multipleDistinctPhonesAndEmailsRemainExplicitChoices() = runTest {
         val source = source {
             details(
