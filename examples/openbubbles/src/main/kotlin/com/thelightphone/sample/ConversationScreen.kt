@@ -12,9 +12,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.TextAlign
 import androidx.datastore.core.DataStore
@@ -44,6 +48,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 sealed interface ReplySendState {
     data object Ready : ReplySendState
@@ -51,14 +57,59 @@ sealed interface ReplySendState {
     data class Failed(val draft: String) : ReplySendState
 }
 
+data class OlderPageCursor(val beforeMillis: Long, val limit: Int = MESSAGE_PAGE_SIZE)
+
 data class ConversationUiState(
     val messages: List<Message> = emptyList(),
     val status: String? = "Loading messages…",
     val composing: Boolean = false,
     val reply: ReplySendState = ReplySendState.Ready,
     val composerSession: Int = 0,
+    val nextOlderPage: OlderPageCursor? = null,
+    val loadingOlder: Boolean = false,
+    val olderLoadFailed: Boolean = false,
+    val historyAnchorGuid: String? = null,
 ) {
     val replyDraft: String get() = (reply as? ReplySendState.Failed)?.draft.orEmpty()
+
+    internal fun applyLatestPage(page: List<Message>): ConversationUiState {
+        val latestGuids = page.mapTo(mutableSetOf()) { it.guid }
+        val overlapsHistory = historyAnchorGuid != null && messages.any { it.guid in latestGuids }
+        val updated = if (overlapsHistory) {
+            (page + messages).distinctBy { it.guid }.sortedBy { it.timestampMillis }
+        } else {
+            page.distinctBy { it.guid }
+        }
+        return copy(
+            messages = updated,
+            status = if (updated.isEmpty()) "No messages in this thread." else null,
+            nextOlderPage = if (overlapsHistory) nextOlderPage else page.olderCursor(),
+            olderLoadFailed = if (overlapsHistory) olderLoadFailed else false,
+            historyAnchorGuid = if (overlapsHistory) historyAnchorGuid else null,
+        )
+    }
+
+    internal fun startOlderLoad(): ConversationUiState =
+        if (nextOlderPage == null || loadingOlder) this
+        else copy(loadingOlder = true, olderLoadFailed = false)
+
+    internal fun finishOlderLoad(result: Result<List<Message>>): ConversationUiState {
+        if (!loadingOlder) return this
+        val cursor = nextOlderPage ?: return copy(loadingOlder = false)
+        return result.fold(
+            onSuccess = { page ->
+                val existingGuids = messages.mapTo(mutableSetOf()) { it.guid }
+                val older = page.filter { existingGuids.add(it.guid) }
+                copy(
+                    messages = (older + messages).sortedBy { it.timestampMillis },
+                    nextOlderPage = page.olderCursor(cursor),
+                    loadingOlder = false,
+                    historyAnchorGuid = historyAnchorGuid ?: messages.firstOrNull()?.guid,
+                )
+            },
+            onFailure = { copy(loadingOlder = false, olderLoadFailed = true) },
+        )
+    }
 
     internal fun openComposer(): ConversationUiState =
         if (reply is ReplySendState.Sending || composing) this
@@ -76,6 +127,22 @@ data class ConversationUiState(
             onSuccess = { copy(messages = messages + it, status = null, reply = ReplySendState.Ready) },
             onFailure = { copy(reply = ReplySendState.Failed(pendingReply.draft)) },
         )
+    }
+}
+
+private fun List<Message>.olderCursor(previous: OlderPageCursor? = null): OlderPageCursor? {
+    if (size < (previous?.limit ?: MESSAGE_PAGE_SIZE)) return null
+
+    // BlueBubbles serializes milliseconds but compares the underlying nanoseconds.
+    val beforeMillis = minOf { it.timestampMillis } + 1
+    if (previous == null || beforeMillis < previous.beforeMillis) return OlderPageCursor(beforeMillis)
+
+    // Keep the boundary inclusive when a full page shares the same timestamp.
+    val maxServerLimit = 1000
+    return when {
+        previous.limit < maxServerLimit -> previous.copy(limit = (previous.limit * 2).coerceAtMost(maxServerLimit))
+        previous.beforeMillis > 1 -> OlderPageCursor(previous.beforeMillis - 1)
+        else -> null
     }
 }
 
@@ -117,6 +184,7 @@ class ConversationViewModel(
 
     private val _uiState = MutableStateFlow(failedReplyDrafts.restore(conversation.guid))
     val uiState: StateFlow<ConversationUiState> = _uiState.asStateFlow()
+    private val historyRequests = Mutex()
 
     val title: String get() = conversation.title
 
@@ -141,22 +209,38 @@ class ConversationViewModel(
 
     fun refresh() {
         viewModelScope.launch {
-            if (!session.awaitCredentials().isConfigured) {
-                _uiState.update { it.copy(status = NOT_CONFIGURED_MESSAGE) }
-                return@launch
+            historyRequests.withLock {
+                if (!session.awaitCredentials().isConfigured) {
+                    _uiState.update { it.copy(status = NOT_CONFIGURED_MESSAGE) }
+                    return@withLock
+                }
+                session.client.fetchMessages(conversation.guid)
+                    .onSuccess { page -> _uiState.update { it.applyLatestPage(page) } }
+                    .onFailure { error -> _uiState.update { it.copy(status = error.userMessage()) } }
             }
-            session.client.fetchMessages(conversation.guid)
-                .onSuccess { messages ->
-                    _uiState.update {
-                        it.copy(
-                            messages = messages,
-                            status = if (messages.isEmpty()) "No messages in this thread." else null,
-                        )
+        }
+    }
+
+    fun loadOlder() {
+        val current = _uiState.value
+        val loading = current.startOlderLoad()
+        if (current === loading) return
+        _uiState.value = loading
+        viewModelScope.launch {
+            historyRequests.withLock {
+                val cursor = _uiState.value.nextOlderPage
+                val result = try {
+                    when {
+                        cursor == null -> Result.success(emptyList())
+                        !session.awaitCredentials().isConfigured ->
+                            Result.failure(BlueBubblesException(NOT_CONFIGURED_MESSAGE))
+                        else -> session.client.fetchMessages(conversation.guid, cursor.beforeMillis, cursor.limit)
                     }
+                } catch (error: IOException) {
+                    Result.failure(error)
                 }
-                .onFailure { error ->
-                    _uiState.update { it.copy(status = error.userMessage()) }
-                }
+                _uiState.update { it.finishOlderLoad(result) }
+            }
         }
     }
 
@@ -241,8 +325,19 @@ class ConversationScreen(
     @Composable
     private fun ThreadContent(state: ConversationUiState) {
         val scrollState = rememberScrollState()
-        LaunchedEffect(state.messages.size) {
-            scrollState.scrollTo(scrollState.maxValue)
+        val anchorIndex = state.messages.indexOfFirst { it.guid == state.historyAnchorGuid }
+            .coerceAtLeast(0)
+        var measuredOlderHeight by remember { mutableIntStateOf(0) }
+        var appliedOlderHeight by remember { mutableIntStateOf(0) }
+        LaunchedEffect(state.messages.lastOrNull()?.guid) {
+            scrollState.scrollTo(Int.MAX_VALUE)
+        }
+        LaunchedEffect(measuredOlderHeight, state.historyAnchorGuid) {
+            val heightDelta = measuredOlderHeight - appliedOlderHeight
+            if (state.historyAnchorGuid != null && heightDelta != 0) {
+                scrollState.dispatchRawDelta(heightDelta.toFloat())
+            }
+            appliedOlderHeight = measuredOlderHeight
         }
 
         Column(modifier = Modifier.fillMaxSize()) {
@@ -278,8 +373,20 @@ class ConversationScreen(
                         modifier = Modifier.fillMaxSize(),
                         scrollState = scrollState,
                     ) {
-                        state.messages.forEach { message ->
-                            MessageBubble(message)
+                        Column(
+                            modifier = Modifier.layout { measurable, constraints ->
+                                val messages = measurable.measure(constraints)
+                                layout(messages.width, messages.height) {
+                                    val pendingOffset = if (state.historyAnchorGuid == null) 0
+                                    else measuredOlderHeight - appliedOlderHeight
+                                    messages.placeRelative(0, -pendingOffset)
+                                }
+                            },
+                        ) {
+                            Column(modifier = Modifier.onSizeChanged { measuredOlderHeight = it.height }) {
+                                state.messages.take(anchorIndex).forEach { MessageBubble(it) }
+                            }
+                            state.messages.drop(anchorIndex).forEach { MessageBubble(it) }
                         }
                     }
                 }
@@ -308,14 +415,32 @@ class ConversationScreen(
                     enabled = state.reply !is ReplySendState.Sending,
                 )
             }
+            val historyButtonLabel = when {
+                state.loadingOlder -> "LOADING…"
+                state.olderLoadFailed && state.nextOlderPage != null -> "RETRY OLDER"
+                state.nextOlderPage != null -> "LOAD OLDER"
+                state.historyAnchorGuid != null -> "START OF THREAD"
+                else -> null
+            }
             LightBottomBar(
-                items = listOf(
-                    LightBarButton.LightIcon(
-                        icon = LightIcons.REFRESH,
-                        onClick = viewModel::refresh,
-                    ),
-                    composerButton,
-                ),
+                items = buildList {
+                    add(
+                        LightBarButton.LightIcon(
+                            icon = LightIcons.REFRESH,
+                            onClick = viewModel::refresh,
+                        ),
+                    )
+                    historyButtonLabel?.let { label ->
+                        add(
+                            LightBarButton.Text(
+                                text = label,
+                                enabled = !state.loadingOlder && state.nextOlderPage != null,
+                                onClick = viewModel::loadOlder,
+                            ),
+                        )
+                    }
+                    add(composerButton)
+                },
             )
         }
     }

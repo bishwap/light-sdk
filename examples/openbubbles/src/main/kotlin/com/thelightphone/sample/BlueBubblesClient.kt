@@ -22,7 +22,7 @@ import kotlinx.serialization.json.Json
 import kotlin.random.Random
 
 private const val CHAT_PAGE_SIZE = 100
-private const val MESSAGE_PAGE_SIZE = 50
+internal const val MESSAGE_PAGE_SIZE = 50
 private const val REQUEST_TIMEOUT_MILLIS = 20_000L
 
 class BlueBubblesException(message: String) : Exception(message)
@@ -77,11 +77,15 @@ class BlueBubblesClient(private val credentials: () -> ServerCredentials) {
             .sortedByDescending { it.timestampMillis }
     }
 
-    suspend fun fetchMessages(chatGuid: String): Result<List<Message>> = call {
+    suspend fun fetchMessages(
+        chatGuid: String,
+        beforeMillis: Long? = null,
+        limit: Int = MESSAGE_PAGE_SIZE,
+    ): Result<List<Message>> = call {
         val response = client.get(url("chat/$chatGuid/message")) {
             auth()
-            parameter("limit", MESSAGE_PAGE_SIZE)
-            parameter("offset", 0)
+            parameter("limit", limit)
+            beforeMillis?.let { parameter("before", it) }
             parameter("with", "handle,attachment")
             parameter("sort", "DESC")
         }
