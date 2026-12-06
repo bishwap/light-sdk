@@ -58,9 +58,9 @@ class BlueBubblesClient(private val credentials: () -> ServerCredentials) {
         ).joinToString(" · ").ifEmpty { "Connected" }
     }
 
-    suspend fun fetchChats(): Result<List<Conversation>> = call {
-        val response = client.post(url("chat/query")) {
-            auth()
+    suspend fun fetchChats(server: ServerCredentials): Result<List<Conversation>> = call {
+        val response = client.post(url("chat/query", server.serverUrl)) {
+            auth(server.password)
             contentType(ContentType.Application.Json)
             setBody(
                 ChatQueryRequest(
@@ -126,8 +126,8 @@ class BlueBubblesClient(private val credentials: () -> ServerCredentials) {
 
     fun close() = client.close()
 
-    private fun url(path: String): String {
-        val host = credentials().serverUrl.trim().trimEnd('/')
+    private fun url(path: String, serverUrl: String = credentials().serverUrl): String {
+        val host = serverUrl.trim().trimEnd('/')
         if (host.isEmpty()) throw BlueBubblesException("No server URL configured")
         val normalized = if (host.startsWith("http://") || host.startsWith("https://")) {
             host
@@ -137,8 +137,8 @@ class BlueBubblesClient(private val credentials: () -> ServerCredentials) {
         return "$normalized/api/v1/$path"
     }
 
-    private fun HttpRequestBuilder.auth() {
-        parameter("password", credentials().password)
+    private fun HttpRequestBuilder.auth(password: String = credentials().password) {
+        parameter("password", password)
     }
 
     private suspend inline fun <reified T> HttpResponse.decode(): T {

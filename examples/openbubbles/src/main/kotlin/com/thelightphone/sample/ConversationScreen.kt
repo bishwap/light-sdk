@@ -69,6 +69,7 @@ data class ConversationUiState(
     val loadingOlder: Boolean = false,
     val olderLoadFailed: Boolean = false,
     val historyAnchorGuid: String? = null,
+    val refreshError: String? = null,
 ) {
     val replyDraft: String get() = (reply as? ReplySendState.Failed)?.draft.orEmpty()
 
@@ -86,8 +87,13 @@ data class ConversationUiState(
             nextOlderPage = if (overlapsHistory) nextOlderPage else page.olderCursor(),
             olderLoadFailed = if (overlapsHistory) olderLoadFailed else false,
             historyAnchorGuid = if (overlapsHistory) historyAnchorGuid else null,
+            refreshError = null,
         )
     }
+
+    internal fun failRefresh(message: String): ConversationUiState =
+        if (messages.isEmpty()) copy(status = message, refreshError = null)
+        else copy(refreshError = REFRESH_FAILED_MESSAGE)
 
     internal fun startOlderLoad(): ConversationUiState =
         if (nextOlderPage == null || loadingOlder) this
@@ -211,12 +217,12 @@ class ConversationViewModel(
         viewModelScope.launch {
             historyRequests.withLock {
                 if (!session.awaitCredentials().isConfigured) {
-                    _uiState.update { it.copy(status = NOT_CONFIGURED_MESSAGE) }
+                    _uiState.update { it.failRefresh(NOT_CONFIGURED_MESSAGE) }
                     return@withLock
                 }
                 session.client.fetchMessages(conversation.guid)
                     .onSuccess { page -> _uiState.update { it.applyLatestPage(page) } }
-                    .onFailure { error -> _uiState.update { it.copy(status = error.userMessage()) } }
+                    .onFailure { error -> _uiState.update { it.failRefresh(error.userMessage()) } }
             }
         }
     }
@@ -391,6 +397,8 @@ class ConversationScreen(
                     }
                 }
             }
+
+            state.refreshError?.let { RefreshError(it) }
 
             val replyStatus = when (state.reply) {
                 ReplySendState.Ready -> null

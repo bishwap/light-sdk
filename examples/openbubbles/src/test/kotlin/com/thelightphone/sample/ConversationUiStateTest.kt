@@ -9,6 +9,32 @@ import kotlin.test.assertTrue
 
 class ConversationUiStateTest {
     @Test
+    fun refreshFailureKeepsLoadedHistoryAndSuccessClearsTheWarning() {
+        val history = messages(1..51)
+        val thread = ConversationUiState().applyLatestPage(history.drop(1))
+            .startOlderLoad().finishOlderLoad(Result.success(history.take(1)))
+
+        val failed = thread.failRefresh("Server unavailable")
+        assertEquals(history, failed.messages)
+        assertEquals(thread.historyAnchorGuid, failed.historyAnchorGuid)
+        assertEquals(thread.nextOlderPage, failed.nextOlderPage)
+        assertEquals(REFRESH_FAILED_MESSAGE, failed.refreshError)
+        assertNull(failed.status)
+
+        val recovered = failed.applyLatestPage(messages(3..52))
+        assertEquals(messages(1..52), recovered.messages)
+        assertNull(recovered.refreshError)
+    }
+
+    @Test
+    fun initialThreadFailureShowsItsErrorWithoutARefreshWarning() {
+        val failed = ConversationUiState().failRefresh("Server unavailable")
+        assertEquals("Server unavailable", failed.status)
+        assertNull(failed.refreshError)
+        assertNull(failed.applyLatestPage(messages(1..1)).status)
+    }
+
+    @Test
     fun failedReplySurvivesRefreshAndCanBeEditedAndSent() {
         val existing = Message("existing", "Hello", false, "Ada", 1L)
         val draft = "  My reply\n"
