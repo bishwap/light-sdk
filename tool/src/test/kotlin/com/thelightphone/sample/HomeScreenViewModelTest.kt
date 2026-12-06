@@ -133,6 +133,194 @@ class HomeScreenViewModelTest {
     }
 
     @Test
+    fun followUpSendsPriorExchangeAndNewQuestionStartsFresh() = runTest {
+        val captured = mutableListOf<List<ClaudeMessage>>()
+        val prefs = preferencesOf(AskClaudePreferences.ANTHROPIC_API_KEY to "sk-test-key")
+        withViewModel(
+            keys = flowOf(prefs),
+            sendRequest = { _, request ->
+                captured += request.messages
+                val question = request.messages.last().content
+                HomeScreenViewModel.State.Answer(question, "Reply to $question")
+            },
+        ) { viewModel ->
+            viewModel.questionState.edit { append("First question") }
+            viewModel.ask()
+            runCurrent()
+
+            viewModel.followUp()
+            assertEquals("", viewModel.questionState.text.toString())
+            viewModel.questionState.edit { append("Follow-up question") }
+            viewModel.ask()
+            runCurrent()
+
+            viewModel.newQuestion()
+            assertEquals("", viewModel.questionState.text.toString())
+            viewModel.questionState.edit { append("Unrelated question") }
+            viewModel.ask()
+            runCurrent()
+
+            assertEquals(
+                listOf(
+                    listOf(ClaudeMessage("user", "First question")),
+                    listOf(
+                        ClaudeMessage("user", "First question"),
+                        ClaudeMessage("assistant", "Reply to First question"),
+                        ClaudeMessage("user", "Follow-up question"),
+                    ),
+                    listOf(ClaudeMessage("user", "Unrelated question")),
+                ),
+                captured,
+            )
+        }
+    }
+
+    @Test
+    fun backFromFollowUpRestoresTheAnswerWithoutLosingContext() = runTest {
+        val captured = mutableListOf<List<ClaudeMessage>>()
+        val prefs = preferencesOf(AskClaudePreferences.ANTHROPIC_API_KEY to "sk-test-key")
+        withViewModel(
+            keys = flowOf(prefs),
+            sendRequest = { _, request ->
+                captured += request.messages
+                HomeScreenViewModel.State.Answer(request.messages.last().content, "Reply")
+            },
+        ) { viewModel ->
+            assertEquals(false, viewModel.onBackPressed())
+            viewModel.questionState.edit { append("First") }
+            viewModel.ask()
+            runCurrent()
+            viewModel.followUp()
+            viewModel.questionState.edit { append("Discard this draft") }
+
+            assertTrue(viewModel.onBackPressed())
+            assertEquals(HomeScreenViewModel.State.Answer("First", "Reply"), viewModel.state.value)
+            assertEquals(1, captured.size)
+
+            viewModel.followUp()
+            assertEquals("", viewModel.questionState.text.toString())
+            viewModel.questionState.edit { append("Follow up") }
+            viewModel.ask()
+            assertEquals(false, viewModel.onBackPressed())
+            runCurrent()
+            assertEquals(
+                listOf(
+                    ClaudeMessage("user", "First"),
+                    ClaudeMessage("assistant", "Reply"),
+                    ClaudeMessage("user", "Follow up"),
+                ),
+                captured.last(),
+            )
+            viewModel.newQuestion()
+            assertEquals(false, viewModel.onBackPressed())
+        }
+    }
+
+    @Test
+    fun followUpKeepsOnlyTheLastFourCompletedTurns() = runTest {
+        val captured = mutableListOf<List<ClaudeMessage>>()
+        val prefs = preferencesOf(AskClaudePreferences.ANTHROPIC_API_KEY to "sk-test-key")
+        withViewModel(
+            keys = flowOf(prefs),
+            sendRequest = { _, request ->
+                captured += request.messages
+                val question = request.messages.last().content
+                HomeScreenViewModel.State.Answer(question, "Reply to $question")
+            },
+        ) { viewModel ->
+            for (turn in 1..6) {
+                if (turn > 1) viewModel.followUp()
+                viewModel.questionState.edit { append("Question $turn") }
+                viewModel.ask()
+                runCurrent()
+            }
+
+            val expected = (2..5).flatMap {
+                listOf(ClaudeMessage("user", "Question $it"), ClaudeMessage("assistant", "Reply to Question $it"))
+            } + ClaudeMessage("user", "Question 6")
+            assertEquals(6, captured.size)
+            assertEquals(expected, captured.last())
+        }
+    }
+
+    @Test
+    fun failedAndCanceledFollowUpsPreserveDraftWithoutAddingTurns() = runTest {
+        val captured = mutableListOf<List<ClaudeMessage>>()
+        val prefs = preferencesOf(AskClaudePreferences.ANTHROPIC_API_KEY to "sk-test-key")
+        withViewModel(
+            keys = flowOf(prefs),
+            sendRequest = { _, request ->
+                captured += request.messages
+                when (captured.size) {
+                    2 -> HomeScreenViewModel.State.Error("Mock failure")
+                    3 -> awaitCancellation()
+                    else -> HomeScreenViewModel.State.Answer(request.messages.last().content, "Reply")
+                }
+            },
+        ) { viewModel ->
+            viewModel.questionState.edit { append("First") }
+            viewModel.ask()
+            runCurrent()
+            viewModel.followUp()
+            val draft = "  Follow-up draft  "
+            viewModel.questionState.edit { append(draft) }
+
+            viewModel.ask()
+            runCurrent()
+            assertIs<HomeScreenViewModel.State.Error>(viewModel.state.value)
+            viewModel.editQuestion()
+            assertEquals(draft, viewModel.questionState.text.toString())
+
+            viewModel.ask()
+            runCurrent()
+            assertIs<HomeScreenViewModel.State.Loading>(viewModel.state.value)
+            viewModel.editQuestion()
+            runCurrent()
+            assertEquals(draft, viewModel.questionState.text.toString())
+
+            viewModel.ask()
+            runCurrent()
+            assertIs<HomeScreenViewModel.State.Answer>(viewModel.state.value)
+            val expected = listOf(
+                ClaudeMessage("user", "First"),
+                ClaudeMessage("assistant", "Reply"),
+                ClaudeMessage("user", draft.trim()),
+            )
+            assertEquals(listOf(expected, expected, expected), captured.drop(1))
+        }
+    }
+
+    @Test
+    fun followUpSendsRawReplyWithoutTheTokenLimitNotice() = runTest {
+        val captured = mutableListOf<List<ClaudeMessage>>()
+        val prefs = preferencesOf(AskClaudePreferences.ANTHROPIC_API_KEY to "sk-test-key")
+        val rawReply = " Partial reply "
+        withViewModel(
+            keys = flowOf(prefs),
+            sendRequest = { _, request ->
+                captured += request.messages
+                formatClaudeResponse(
+                    question = request.messages.last().content,
+                    parsed = ClaudeResponse(
+                        content = listOf(ClaudeContentBlock(type = "text", text = rawReply)),
+                        stopReason = "max_tokens",
+                    ),
+                )
+            },
+        ) { viewModel ->
+            viewModel.questionState.edit { append("First") }
+            viewModel.ask()
+            runCurrent()
+            viewModel.followUp()
+            viewModel.questionState.edit { append("Follow up") }
+            viewModel.ask()
+            runCurrent()
+
+            assertEquals(ClaudeMessage("assistant", rawReply), captured.last()[1])
+        }
+    }
+
+    @Test
     fun formatClaudeResponseMarksTruncatedAnswersAndEmptyMaxTokens() {
         val truncatedAnswer = formatClaudeResponse(
             question = "Hard question",
@@ -144,13 +332,9 @@ class HomeScreenViewModelTest {
                 stopReason = "max_tokens",
             ),
         )
-        assertEquals(
-            HomeScreenViewModel.State.Answer(
-                question = "Hard question",
-                text = "Partial reply\n\n[Response reached the token limit.]",
-            ),
-            truncatedAnswer,
-        )
+        assertIs<HomeScreenViewModel.State.Answer>(truncatedAnswer)
+        assertEquals("Hard question", truncatedAnswer.question)
+        assertEquals("Partial reply\n\n[Response reached the token limit.]", truncatedAnswer.displayText)
 
         val emptyMaxTokens = formatClaudeResponse(
             question = "Hard question",

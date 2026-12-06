@@ -1,17 +1,23 @@
 package com.thelightphone.sample
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.lifecycle.viewModelScope
@@ -19,6 +25,7 @@ import com.thelightphone.sdk.InitialScreen
 import com.thelightphone.sdk.LightScreen
 import com.thelightphone.sdk.LightViewModel
 import com.thelightphone.sdk.SealedLightActivity
+import com.thelightphone.sdk.SimpleLightScreen
 import com.thelightphone.sdk.rememberKeyboardOptions
 import com.thelightphone.sdk.ui.LightBarButton
 import com.thelightphone.sdk.ui.LightBottomBar
@@ -33,6 +40,7 @@ import com.thelightphone.sdk.ui.LightThemeTokens
 import com.thelightphone.sdk.ui.LightTopBar
 import com.thelightphone.sdk.ui.LightTopBarCenter
 import com.thelightphone.sdk.ui.gridUnitsAsDp
+import com.thelightphone.sdk.ui.lightClickable
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.okhttp.OkHttp
@@ -59,6 +67,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 private const val CLAUDE_MAX_TOKENS = 8192
+private const val MAX_CONTEXT_TURNS = 4
 private const val CLAUDE_MESSAGES_URL = "https://api.anthropic.com/v1/messages"
 private const val ANTHROPIC_VERSION = "2023-06-01"
 private const val CLAUDE_REQUEST_TIMEOUT_MILLIS = 60_000L
@@ -92,18 +101,13 @@ internal fun formatClaudeResponse(question: String, parsed: ClaudeResponse): Hom
     val answer = parsed.content
         .filter { it.type == "text" }
         .joinToString("\n") { it.text }
-        .trim()
     val truncated = parsed.stopReason == "max_tokens"
     return when {
-        answer.isEmpty() && truncated -> HomeScreenViewModel.State.Error(
+        answer.isBlank() && truncated -> HomeScreenViewModel.State.Error(
             "Claude reached the response limit before replying. Try a shorter question or a faster model.",
         )
-        answer.isEmpty() -> HomeScreenViewModel.State.Error("Claude returned an empty response.")
-        truncated -> HomeScreenViewModel.State.Answer(
-            question = question,
-            text = "$answer\n\n[Response reached the token limit.]",
-        )
-        else -> HomeScreenViewModel.State.Answer(question = question, text = answer)
+        answer.isBlank() -> HomeScreenViewModel.State.Error("Claude returned an empty response.")
+        else -> HomeScreenViewModel.State.Answer(question, answer, truncated)
     }
 }
 
@@ -128,7 +132,14 @@ class HomeScreenViewModel internal constructor(
     sealed class State {
         data object Idle : State()
         data class Loading(val question: String) : State()
-        data class Answer(val question: String, val text: String) : State()
+        data class Answer(val question: String, val rawText: String, val truncated: Boolean = false) : State() {
+            val displayText: String
+                get() = if (truncated) {
+                    "${rawText.trim()}\n\n[Response reached the token limit.]"
+                } else {
+                    rawText.trim()
+                }
+        }
         data class Error(val message: String) : State()
     }
 
@@ -144,6 +155,10 @@ class HomeScreenViewModel internal constructor(
     private val _state = MutableStateFlow<State>(State.Idle)
     val state: StateFlow<State> = _state
     private var requestJob: Job? = null
+    private var context = emptyList<ClaudeMessage>()
+    private var lastAnswer: State.Answer? = null
+    val hasConversationContext: Boolean
+        get() = context.isNotEmpty()
 
     // Hoisted into the ViewModel so the instance survives navigation and reset.
     // The embedded keyboard binds to this state once; recreating it (e.g. via
@@ -151,8 +166,24 @@ class HomeScreenViewModel internal constructor(
     val questionState = TextFieldState()
 
     fun newQuestion() {
+        context = emptyList()
+        lastAnswer = null
         questionState.clearText()
         editQuestion()
+    }
+
+    fun followUp() {
+        if (_state.value !is State.Answer) return
+        questionState.clearText()
+        editQuestion()
+    }
+
+    override fun onBackPressed(): Boolean {
+        val answer = lastAnswer ?: return false
+        if (_state.value != State.Idle) return false
+        questionState.clearText()
+        _state.value = answer
+        return true
     }
 
     fun editQuestion() {
@@ -165,10 +196,11 @@ class HomeScreenViewModel internal constructor(
         val trimmed = questionState.text.toString().trim()
         if (_state.value != State.Idle || trimmed.isEmpty()) return
 
+        val messages = context + ClaudeMessage(role = "user", content = trimmed)
         _state.value = State.Loading(trimmed)
         requestJob = viewModelScope.launch {
             val result = try {
-                requestAnswer(trimmed)
+                requestAnswer(trimmed, messages)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: HttpRequestTimeoutException) {
@@ -177,11 +209,16 @@ class HomeScreenViewModel internal constructor(
                 State.Error(e.message ?: "Unknown error")
             }
             ensureActive()
+            if (result is State.Answer) {
+                lastAnswer = result
+                context = (messages + ClaudeMessage(role = "assistant", content = result.rawText))
+                    .takeLast(MAX_CONTEXT_TURNS * 2)
+            }
             _state.value = result
         }
     }
 
-    private suspend fun requestAnswer(question: String): State {
+    private suspend fun requestAnswer(question: String, messages: List<ClaudeMessage>): State {
         val prefs = dataStore.data.first()
         val apiKey = prefs[AskClaudePreferences.ANTHROPIC_API_KEY]?.trim()
         if (apiKey.isNullOrEmpty()) {
@@ -192,7 +229,7 @@ class HomeScreenViewModel internal constructor(
         val request = ClaudeRequest(
             model = model.id,
             maxTokens = CLAUDE_MAX_TOKENS,
-            messages = listOf(ClaudeMessage(role = "user", content = question)),
+            messages = messages,
         )
         sendRequest?.let { return it(apiKey, request) }
 
@@ -246,7 +283,7 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
 
                     is HomeScreenViewModel.State.Answer -> AnswerContent(
                         question = s.question,
-                        answer = s.text,
+                        answer = s.displayText,
                     )
 
                     is HomeScreenViewModel.State.Error -> ErrorContent(message = s.message)
@@ -257,22 +294,25 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
 
     @Composable
     private fun QuestionInput() {
-        val keyboardOptionsFlow = rememberKeyboardOptions()
-        LightTextInputEditor(
+        QuestionEditor(
             title = "Ask Claude",
-            state = viewModel.questionState,
-            keyboardOptionsFlow = keyboardOptionsFlow,
-            submitLabel = "ASK",
-            submitIcon = LightIcons.SEARCH,
+            viewModel = viewModel,
             onSubmit = { viewModel.ask() },
             onBack = { goBack() },
-            leftBottomBarItem = LightBarButton.LightIcon(
-                icon = LightIcons.SETTINGS,
-                onClick = { navigateTo(::SettingsScreen) },
-                contentDescription = "Settings",
-            ),
-            modifier = Modifier.fillMaxSize(),
+            onSettings = { navigateTo(::SettingsScreen) },
         )
+    }
+
+    private fun openFollowUp() {
+        viewModel.followUp()
+        navigateTo({ FollowUpScreen(it, viewModel) })
+    }
+
+    private fun editCurrentQuestion() {
+        viewModel.editQuestion()
+        if (viewModel.hasConversationContext) {
+            navigateTo({ FollowUpScreen(it, viewModel) })
+        }
     }
 
     @Composable
@@ -297,7 +337,7 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                 )
             }
             LightBottomBar(
-                items = listOf(LightBarButton.Text(text = "CANCEL", onClick = viewModel::editQuestion)),
+                items = listOf(LightBarButton.Text(text = "CANCEL", onClick = ::editCurrentQuestion)),
             )
         }
     }
@@ -307,6 +347,11 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
         Column(modifier = Modifier.fillMaxSize()) {
             LightTopBar(
                 center = LightTopBarCenter.Text("Ask Claude"),
+                rightButton = LightBarButton.LightIcon(
+                    icon = LightIcons.SETTINGS,
+                    onClick = { navigateTo(::SettingsScreen) },
+                    contentDescription = "Settings",
+                ),
                 modifier = Modifier.padding(bottom = 0.5f.gridUnitsAsDp()),
             )
             LightScrollView(
@@ -322,16 +367,28 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                     modifier = Modifier.padding(top = 1f.gridUnitsAsDp()),
                 )
             }
-            LightBottomBar(
-                items = listOf(
-                    LightBarButton.Text(text = "ASK AGAIN", onClick = viewModel::newQuestion),
-                    LightBarButton.LightIcon(
-                        icon = LightIcons.SETTINGS,
-                        onClick = { navigateTo(::SettingsScreen) },
-                        contentDescription = "Settings",
-                    ),
-                ),
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4f.gridUnitsAsDp())
+                    .padding(horizontal = 1f.gridUnitsAsDp()),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                LightText(
+                    text = "NEW QUESTION",
+                    variant = LightTextVariant.Button,
+                    modifier = Modifier.fillMaxHeight()
+                        .lightClickable(role = Role.Button, onClick = viewModel::newQuestion)
+                        .wrapContentHeight(),
+                )
+                LightText(
+                    text = "FOLLOW UP",
+                    variant = LightTextVariant.Button,
+                    modifier = Modifier.fillMaxHeight()
+                        .lightClickable(role = Role.Button, onClick = ::openFollowUp)
+                        .wrapContentHeight(),
+                )
+            }
         }
     }
 
@@ -356,7 +413,7 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
             }
             LightBottomBar(
                 items = listOf(
-                    LightBarButton.Text(text = "EDIT QUESTION", onClick = viewModel::editQuestion),
+                    LightBarButton.Text(text = "EDIT QUESTION", onClick = ::editCurrentQuestion),
                     LightBarButton.LightIcon(
                         icon = LightIcons.SETTINGS,
                         onClick = { navigateTo(::SettingsScreen) },
@@ -366,4 +423,55 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
             )
         }
     }
+}
+
+private class FollowUpScreen(
+    sealedActivity: SealedLightActivity,
+    private val viewModel: HomeScreenViewModel,
+) : SimpleLightScreen<Unit>(sealedActivity) {
+    @Composable
+    override fun Content() {
+        val themeColors by LightThemeController.colors.collectAsState()
+        LightTheme(colors = themeColors) {
+            QuestionEditor(
+                title = "Follow up",
+                viewModel = viewModel,
+                onSubmit = {
+                    viewModel.ask()
+                    if (viewModel.state.value != HomeScreenViewModel.State.Idle) goBack()
+                },
+                onBack = { goBack() },
+                onSettings = { navigateTo(::SettingsScreen) },
+            )
+        }
+    }
+
+    override fun onScreenDestroy() {
+        viewModel.onBackPressed()
+    }
+}
+
+@Composable
+private fun QuestionEditor(
+    title: String,
+    viewModel: HomeScreenViewModel,
+    onSubmit: () -> Unit,
+    onBack: () -> Unit,
+    onSettings: () -> Unit,
+) {
+    LightTextInputEditor(
+        title = title,
+        state = viewModel.questionState,
+        keyboardOptionsFlow = rememberKeyboardOptions(),
+        submitLabel = "ASK",
+        submitIcon = LightIcons.SEARCH,
+        onSubmit = { onSubmit() },
+        onBack = onBack,
+        leftBottomBarItem = LightBarButton.LightIcon(
+            icon = LightIcons.SETTINGS,
+            onClick = onSettings,
+            contentDescription = "Settings",
+        ),
+        modifier = Modifier.fillMaxSize(),
+    )
 }
