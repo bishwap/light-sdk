@@ -1,5 +1,10 @@
 package com.thelightphone.sample
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -60,7 +65,7 @@ class ConversationUiStateTest {
 
     @Test
     fun failedDraftIsRestoredOnlyForItsChatAndClearedAfterSuccess() {
-        val drafts = FailedReplyDrafts()
+        val drafts = ReplyDrafts()
         val failedSend = Result.failure<Message>(BlueBubblesException("Try again later"))
         val firstPending = drafts.restore("first").openComposer().startSend("First draft")
         val secondPending = drafts.restore("second").openComposer().startSend("Second draft")
@@ -82,7 +87,7 @@ class ConversationUiStateTest {
 
     @Test
     fun changingServersClearsFailedDraftsEvenForMatchingChatGuids() {
-        val drafts = FailedReplyDrafts()
+        val drafts = ReplyDrafts()
         val firstServer = "https://first.example"
         val chatGuid = "shared-guid"
         val pending = drafts.restore(chatGuid).openComposer().startSend("First draft")
@@ -101,6 +106,88 @@ class ConversationUiStateTest {
 
         assertSame(pending, pending.openComposer())
         assertSame(pending, pending.startSend("Second"))
+    }
+
+    @Test
+    fun unsentDraftSurvivesClosingAndReturningToItsThread() {
+        val drafts = ReplyDrafts()
+        val open = drafts.restore("first").openComposer()
+        val text = "  A reply\non two lines "
+        val closed = drafts.closeComposer("first", open, text)
+
+        assertFalse(closed.composing)
+        assertEquals(ReplySendState.Draft(text), closed.reply)
+        assertEquals(text, drafts.restore("first").openComposer().replyDraft)
+        assertEquals("", drafts.restore("second").openComposer().replyDraft)
+    }
+
+    @Test
+    fun sendingAnUnsentDraftKeepsItOnFailureAndClearsItOnSuccess() = runTest {
+        val drafts = ReplyDrafts()
+        val open = drafts.restore("first").openComposer()
+        val saved = drafts.closeComposer("first", open, "Unsent reply")
+        val failure = Result.failure<Message>(BlueBubblesException("Try again later"))
+        val (pending, failedRequest) = checkNotNull(
+            drafts.startSend(backgroundScope, "first", saved.openComposer(), "Edited reply") { failure },
+        )
+        assertSame(pending, drafts.closeComposer("first", pending, "Edited reply"))
+        failedRequest.await()
+        val retry = drafts.restore("first").openComposer()
+        assertEquals("Edited reply", retry.replyDraft)
+
+        val sent = Message("sent", "Edited reply", true, "Me", 2L)
+        val (_, retryRequest) = checkNotNull(
+            drafts.startSend(backgroundScope, "first", retry, retry.replyDraft) { Result.success(sent) },
+        )
+        retryRequest.await()
+        assertEquals("", drafts.restore("first").openComposer().replyDraft)
+    }
+
+    @Test
+    fun leavingThreadDoesNotCancelSendOrOfferAlreadySubmittedTextAsADraft() = runTest {
+        val drafts = ReplyDrafts()
+        val open = drafts.restore("first").openComposer()
+        val saved = drafts.closeComposer("first", open, "Old draft")
+        val submitted = "  Edited reply\n"
+        val serverAccepted = CompletableDeferred<Unit>()
+        val serverResponse = CompletableDeferred<Result<Message>>()
+        val (pending, request) = checkNotNull(
+            drafts.startSend(backgroundScope, "first", saved.openComposer(), submitted) {
+                assertEquals(submitted.trim(), it)
+                serverAccepted.complete(Unit)
+                serverResponse.await()
+            },
+        )
+        val screen = launch(start = CoroutineStart.UNDISPATCHED) { request.await() }
+        request.start()
+        serverAccepted.await()
+        screen.cancelAndJoin()
+
+        assertEquals(ReplySendState.Sending(submitted), pending.reply)
+        val reopened = drafts.restore("first")
+        assertSame(request, drafts.pendingSend("first"))
+        assertEquals(ReplySendState.Sending(submitted), reopened.reply)
+        assertSame(reopened, reopened.openComposer())
+        assertEquals(ReplySendState.Ready, drafts.restore("second").reply)
+
+        val sent = Message("sent", submitted.trim(), true, "Me", 2L)
+        serverResponse.complete(Result.success(sent))
+        assertEquals(sent, request.await().getOrThrow())
+        assertEquals(ReplySendState.Ready, drafts.restore("first").reply)
+        assertNull(drafts.pendingSend("first"))
+    }
+
+    @Test
+    fun removingDraftTextOrChangingServersClearsUnsentDrafts() {
+        val drafts = ReplyDrafts()
+        val open = ConversationUiState().openComposer()
+        val saved = drafts.closeComposer("first", open, "Unsent reply")
+        drafts.closeComposer("first", saved.openComposer(), "")
+        assertEquals(ReplySendState.Ready, drafts.restore("first").reply)
+
+        drafts.closeComposer("first", open, "Different unsent reply")
+        drafts.clearIfServerChanged("https://first.example", "https://second.example")
+        assertEquals(ReplySendState.Ready, drafts.restore("first").reply)
     }
 
     @Test
