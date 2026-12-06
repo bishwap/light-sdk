@@ -176,6 +176,46 @@ class HomeScreenViewModelTest {
     }
 
     @Test
+    fun backFromFollowUpRestoresTheAnswerWithoutLosingContext() = runTest {
+        val captured = mutableListOf<List<ClaudeMessage>>()
+        val prefs = preferencesOf(AskClaudePreferences.ANTHROPIC_API_KEY to "sk-test-key")
+        withViewModel(
+            keys = flowOf(prefs),
+            sendRequest = { _, request ->
+                captured += request.messages
+                HomeScreenViewModel.State.Answer(request.messages.last().content, "Reply")
+            },
+        ) { viewModel ->
+            assertEquals(false, viewModel.onBackPressed())
+            viewModel.questionState.edit { append("First") }
+            viewModel.ask()
+            runCurrent()
+            viewModel.followUp()
+            viewModel.questionState.edit { append("Discard this draft") }
+
+            assertTrue(viewModel.onBackPressed())
+            assertEquals(HomeScreenViewModel.State.Answer("First", "Reply"), viewModel.state.value)
+            assertEquals(1, captured.size)
+
+            viewModel.followUp()
+            assertEquals("", viewModel.questionState.text.toString())
+            viewModel.questionState.edit { append("Follow up") }
+            viewModel.ask()
+            runCurrent()
+            assertEquals(
+                listOf(
+                    ClaudeMessage("user", "First"),
+                    ClaudeMessage("assistant", "Reply"),
+                    ClaudeMessage("user", "Follow up"),
+                ),
+                captured.last(),
+            )
+            viewModel.newQuestion()
+            assertEquals(false, viewModel.onBackPressed())
+        }
+    }
+
+    @Test
     fun followUpKeepsOnlyTheLastFourCompletedTurns() = runTest {
         val captured = mutableListOf<List<ClaudeMessage>>()
         val prefs = preferencesOf(AskClaudePreferences.ANTHROPIC_API_KEY to "sk-test-key")

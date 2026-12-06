@@ -153,6 +153,7 @@ class HomeScreenViewModel internal constructor(
     val state: StateFlow<State> = _state
     private var requestJob: Job? = null
     private var context = emptyList<ClaudeMessage>()
+    private var lastAnswer: State.Answer? = null
     val hasConversationContext: Boolean
         get() = context.isNotEmpty()
 
@@ -163,6 +164,7 @@ class HomeScreenViewModel internal constructor(
 
     fun newQuestion() {
         context = emptyList()
+        lastAnswer = null
         questionState.clearText()
         editQuestion()
     }
@@ -171,6 +173,14 @@ class HomeScreenViewModel internal constructor(
         if (_state.value !is State.Answer) return
         questionState.clearText()
         editQuestion()
+    }
+
+    override fun onBackPressed(): Boolean {
+        val answer = lastAnswer ?: return false
+        if (_state.value != State.Idle) return false
+        questionState.clearText()
+        _state.value = answer
+        return true
     }
 
     fun editQuestion() {
@@ -197,6 +207,7 @@ class HomeScreenViewModel internal constructor(
             }
             ensureActive()
             if (result is State.Answer) {
+                lastAnswer = result
                 context = (messages + ClaudeMessage(role = "assistant", content = result.text))
                     .takeLast(MAX_CONTEXT_TURNS * 2)
             }
