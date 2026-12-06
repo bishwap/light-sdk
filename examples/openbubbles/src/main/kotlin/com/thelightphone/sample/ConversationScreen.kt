@@ -15,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.TextAlign
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -37,19 +38,75 @@ import com.thelightphone.sdk.ui.LightThemeTokens
 import com.thelightphone.sdk.ui.LightTopBar
 import com.thelightphone.sdk.ui.LightTopBarCenter
 import com.thelightphone.sdk.ui.gridUnitsAsDp
+import java.io.IOException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+sealed interface ReplySendState {
+    data object Ready : ReplySendState
+    data class Sending(val draft: String) : ReplySendState
+    data class Failed(val draft: String) : ReplySendState
+}
+
 data class ConversationUiState(
     val messages: List<Message> = emptyList(),
     val status: String? = "Loading messages…",
     val composing: Boolean = false,
-    val sending: Boolean = false,
+    val reply: ReplySendState = ReplySendState.Ready,
     val composerSession: Int = 0,
-)
+) {
+    val replyDraft: String get() = (reply as? ReplySendState.Failed)?.draft.orEmpty()
+
+    internal fun openComposer(): ConversationUiState =
+        if (reply is ReplySendState.Sending || composing) this
+        else copy(composing = true, composerSession = composerSession + 1)
+
+    internal fun startSend(draft: String): ConversationUiState = when {
+        !composing || reply is ReplySendState.Sending -> this
+        draft.isBlank() -> copy(composing = false)
+        else -> copy(composing = false, reply = ReplySendState.Sending(draft))
+    }
+
+    internal fun finishSend(result: Result<Message>): ConversationUiState {
+        val pendingReply = reply as? ReplySendState.Sending ?: return this
+        return result.fold(
+            onSuccess = { copy(messages = messages + it, status = null, reply = ReplySendState.Ready) },
+            onFailure = { copy(reply = ReplySendState.Failed(pendingReply.draft)) },
+        )
+    }
+}
+
+internal class FailedReplyDrafts {
+    private val drafts = mutableMapOf<String, ReplySendState.Failed>()
+
+    fun clearIfServerChanged(previousUrl: String, newUrl: String) {
+        if (previousUrl != newUrl) drafts.clear()
+    }
+
+    fun restore(chatGuid: String): ConversationUiState =
+        ConversationUiState(reply = drafts[chatGuid] ?: ReplySendState.Ready)
+
+    fun finishSend(
+        chatGuid: String,
+        state: ConversationUiState,
+        result: Result<Message>,
+    ): ConversationUiState {
+        val updated = state.finishSend(result)
+        if (updated === state) return state
+        val failed = updated.reply as? ReplySendState.Failed
+        if (failed != null) {
+            drafts[chatGuid] = failed
+        } else {
+            drafts.remove(chatGuid)
+        }
+        return updated
+    }
+}
+
+internal val failedReplyDrafts = FailedReplyDrafts()
 
 class ConversationViewModel(
     dataStore: DataStore<Preferences>,
@@ -58,7 +115,7 @@ class ConversationViewModel(
 
     private val session = ServerSession(dataStore, viewModelScope)
 
-    private val _uiState = MutableStateFlow(ConversationUiState())
+    private val _uiState = MutableStateFlow(failedReplyDrafts.restore(conversation.guid))
     val uiState: StateFlow<ConversationUiState> = _uiState.asStateFlow()
 
     val title: String get() = conversation.title
@@ -104,7 +161,7 @@ class ConversationViewModel(
     }
 
     fun openComposer() {
-        _uiState.update { it.copy(composing = true, composerSession = it.composerSession + 1) }
+        _uiState.update { it.openComposer() }
     }
 
     fun closeComposer() {
@@ -112,27 +169,23 @@ class ConversationViewModel(
     }
 
     fun send(text: String) {
-        val body = text.trim()
-        if (body.isEmpty()) {
-            closeComposer()
-            return
-        }
-        _uiState.update { it.copy(composing = false, sending = true) }
+        val current = _uiState.value
+        val next = current.startSend(text)
+        if (next === current) return
+        _uiState.value = next
+        val pending = next.reply as? ReplySendState.Sending ?: return
         viewModelScope.launch {
-            if (!session.awaitCredentials().isConfigured) {
-                _uiState.update { it.copy(sending = false, status = NOT_CONFIGURED_MESSAGE) }
-                return@launch
+            val result = try {
+                if (session.awaitCredentials().isConfigured) {
+                    session.client.sendMessage(conversation.guid, pending.draft.trim())
+                } else {
+                    Result.failure(BlueBubblesException(NOT_CONFIGURED_MESSAGE))
+                }
+            } catch (error: IOException) {
+                Result.failure(error)
             }
-            session.client.sendMessage(conversation.guid, body)
-                .onSuccess { sent ->
-                    _uiState.update {
-                        it.copy(messages = it.messages + sent, status = null, sending = false)
-                    }
-                    refresh()
-                }
-                .onFailure { error ->
-                    _uiState.update { it.copy(sending = false, status = error.userMessage()) }
-                }
+            _uiState.value = failedReplyDrafts.finishSend(conversation.guid, _uiState.value, result)
+            if (result.isSuccess) refresh()
         }
     }
 
@@ -156,7 +209,6 @@ class ConversationScreen(
     override fun Content() {
         val themeColors by LightThemeController.colors.collectAsState()
         val state by viewModel.uiState.collectAsState()
-        val composerState = remember(state.composerSession) { TextFieldState("") }
         val keyboardOptions = rememberKeyboardOptions()
 
         LightTheme(colors = themeColors) {
@@ -166,6 +218,9 @@ class ConversationScreen(
                     .background(LightThemeTokens.colors.background),
             ) {
                 if (state.composing) {
+                    val composerState = remember(state.composerSession) {
+                        TextFieldState(state.replyDraft, TextRange(state.replyDraft.length))
+                    }
                     LightTextInputEditor(
                         title = viewModel.title,
                         state = composerState,
@@ -226,29 +281,40 @@ class ConversationScreen(
                         state.messages.forEach { message ->
                             MessageBubble(message)
                         }
-                        if (state.sending) {
-                            LightText(
-                                text = "Sending…",
-                                variant = LightTextVariant.Detail,
-                                lighten = true,
-                                align = TextAlign.End,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
                     }
                 }
             }
 
+            val replyStatus = when (state.reply) {
+                ReplySendState.Ready -> null
+                is ReplySendState.Sending -> "Sending…"
+                is ReplySendState.Failed -> "Couldn’t confirm your reply was sent."
+            }
+            if (replyStatus != null) {
+                LightText(
+                    text = replyStatus,
+                    variant = LightTextVariant.Detail,
+                    modifier = Modifier.padding(horizontal = 1f.gridUnitsAsDp()),
+                    maxLines = 3,
+                )
+            }
+
+            val composerButton = if (state.reply is ReplySendState.Failed) {
+                LightBarButton.Text(text = "EDIT REPLY", onClick = viewModel::openComposer)
+            } else {
+                LightBarButton.LightIcon(
+                    icon = LightIcons.COMPOSE_MESSAGE,
+                    onClick = viewModel::openComposer,
+                    enabled = state.reply !is ReplySendState.Sending,
+                )
+            }
             LightBottomBar(
                 items = listOf(
                     LightBarButton.LightIcon(
                         icon = LightIcons.REFRESH,
                         onClick = viewModel::refresh,
                     ),
-                    LightBarButton.LightIcon(
-                        icon = LightIcons.COMPOSE_MESSAGE,
-                        onClick = viewModel::openComposer,
-                    ),
+                    composerButton,
                 ),
             )
         }
