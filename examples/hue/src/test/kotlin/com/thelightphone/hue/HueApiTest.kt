@@ -24,4 +24,32 @@ class HueApiTest {
         throwOnHueError(json, """{"1":{"name":"Lamp"}}""")
         throwOnHueError(json, """[{"success":{"/lights/1/state/on":true}}]""")
     }
+
+    @Test
+    fun onlyRoomsWithKnownPowerStateAreListedInNameOrder() {
+        val rooms = decodeHueRooms(
+            json,
+            """
+                {
+                    "7":{"type":"Room","name":"Living room","state":{"any_on":true,"all_on":false}},
+                    "2":{"type":"Room","name":"Kitchen","state":{"any_on":false,"all_on":false}},
+                    "3":{"type":"Zone","name":"Upstairs","state":{"any_on":true}},
+                    "4":{"type":"LightGroup","name":"Other lights","state":{"any_on":true}},
+                    "5":{"type":"Room","name":"Missing state"}
+                }
+            """,
+        )
+        assertEquals(
+            listOf(UiRoom("2", "Kitchen", false), UiRoom("7", "Living room", true)),
+            rooms,
+        )
+    }
+
+    @Test
+    fun emptyGroupListIsSupportedAndBridgeErrorsAreNotRooms() {
+        assertEquals(emptyList<UiRoom>(), decodeHueRooms(json, "{}"))
+        assertFailsWith<IllegalStateException> {
+            decodeHueRooms(json, """[{"error":{"type":3,"description":"Resource not available"}}]""")
+        }
+    }
 }

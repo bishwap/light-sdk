@@ -108,10 +108,13 @@ class HueHomeScreen(sealedActivity: SealedLightActivity) :
                         LightsContent(
                             bridgeName = mode.bridgeName,
                             lights = mode.lights,
+                            rooms = mode.rooms,
+                            busy = mode.busy,
                             onToggle = viewModel::toggleLight,
+                            onToggleRoom = viewModel::toggleRoom,
                             onAllOff = viewModel::turnAllOff,
                             onAllOn = viewModel::turnAllOn,
-                            onRefresh = viewModel::loadLights,
+                            onRefresh = viewModel::refreshLights,
                             onForget = { confirmForget = true },
                         )
                 }
@@ -267,7 +270,10 @@ private fun PairingContent(
 private fun LightsContent(
     bridgeName: String,
     lights: List<UiLight>,
+    rooms: List<UiRoom>,
+    busy: Boolean,
     onToggle: (UiLight) -> Unit,
+    onToggleRoom: (UiRoom) -> Unit,
     onAllOff: () -> Unit,
     onAllOn: () -> Unit,
     onRefresh: () -> Unit,
@@ -286,7 +292,7 @@ private fun LightsContent(
                 variant = LightTextVariant.Heading,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .lightClickable(onClick = onAllOff)
+                    .lightClickable(enabled = !busy, onClick = onAllOff)
                     .padding(vertical = 0.5f.gridUnitsAsDp()),
             )
             LightText(
@@ -295,10 +301,21 @@ private fun LightsContent(
                 lighten = true,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .lightClickable(onClick = onAllOn)
+                    .lightClickable(enabled = !busy, onClick = onAllOn)
                     .padding(bottom = 1f.gridUnitsAsDp()),
             )
 
+            if (rooms.isNotEmpty()) {
+                LightText(text = "Rooms", variant = LightTextVariant.Heading)
+                rooms.forEach { room ->
+                    PowerRow(name = room.name, on = room.anyOn, enabled = !busy) { onToggleRoom(room) }
+                }
+                LightText(
+                    text = "Lights",
+                    variant = LightTextVariant.Heading,
+                    modifier = Modifier.padding(top = 1f.gridUnitsAsDp()),
+                )
+            }
             if (lights.isEmpty()) {
                 LightText(
                     text = "No lights found on this bridge.",
@@ -307,24 +324,8 @@ private fun LightsContent(
                 )
             } else {
                 lights.forEach { light ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .lightClickable { onToggle(light) }
-                            .padding(vertical = 0.5f.gridUnitsAsDp()),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        LightText(
-                            text = light.name,
-                            variant = LightTextVariant.Copy,
-                            lighten = !light.reachable,
-                            modifier = Modifier.weight(1f).padding(end = 1f.gridUnitsAsDp()),
-                        )
-                        LightIcon(
-                            icon = if (light.on) LightIcons.TOGGLE_STATE_ON else LightIcons.TOGGLE_STATE_OFF,
-                            contentDescription = if (light.on) "On" else "Off",
-                        )
+                    PowerRow(name = light.name, on = light.on, enabled = !busy, lighten = !light.reachable) {
+                        onToggle(light)
                     }
                 }
             }
@@ -336,13 +337,37 @@ private fun LightsContent(
                     onClick = onForget,
                     contentDescription = "Forget bridge",
                 ),
-                LightBarButton.Text(text = "ALL OFF", onClick = onAllOff),
+                LightBarButton.Text(text = "ALL OFF", enabled = !busy, onClick = onAllOff),
                 LightBarButton.LightIcon(
                     icon = LightIcons.REFRESH,
                     onClick = onRefresh,
                     contentDescription = "Refresh",
+                    enabled = !busy,
                 ),
             ),
+        )
+    }
+}
+
+@Composable
+private fun PowerRow(name: String, on: Boolean, enabled: Boolean, lighten: Boolean = false, onToggle: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .lightClickable(enabled = enabled, onClick = onToggle)
+            .padding(vertical = 0.5f.gridUnitsAsDp()),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        LightText(
+            text = name,
+            variant = LightTextVariant.Copy,
+            lighten = lighten,
+            modifier = Modifier.weight(1f).padding(end = 1f.gridUnitsAsDp()),
+        )
+        LightIcon(
+            icon = if (on) LightIcons.TOGGLE_STATE_ON else LightIcons.TOGGLE_STATE_OFF,
+            contentDescription = if (on) "On" else "Off",
         )
     }
 }
