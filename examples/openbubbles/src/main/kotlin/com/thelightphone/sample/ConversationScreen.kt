@@ -253,7 +253,7 @@ internal class ReplyDrafts {
 }
 
 internal val replyDrafts = ReplyDrafts()
-private val replySendScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+private val replySendScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
 
 class ConversationViewModel(
     dataStore: DataStore<Preferences>,
