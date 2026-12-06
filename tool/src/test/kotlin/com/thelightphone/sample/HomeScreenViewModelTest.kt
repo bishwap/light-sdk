@@ -245,6 +245,13 @@ class HomeScreenViewModelTest {
             } + ClaudeMessage("user", "Question 6")
             assertEquals(6, captured.size)
             assertEquals(expected, captured.last())
+            assertEquals(
+                (3..6).map { HomeScreenViewModel.State.Answer("Question $it", "Reply to Question $it") },
+                viewModel.conversation,
+            )
+
+            viewModel.newQuestion()
+            assertTrue(viewModel.conversation.isEmpty())
         }
     }
 
@@ -292,6 +299,13 @@ class HomeScreenViewModelTest {
                 ClaudeMessage("user", draft.trim()),
             )
             assertEquals(listOf(expected, expected, expected), captured.drop(1))
+            assertEquals(
+                listOf(
+                    HomeScreenViewModel.State.Answer("First", "Reply"),
+                    HomeScreenViewModel.State.Answer(draft.trim(), "Reply"),
+                ),
+                viewModel.conversation,
+            )
         }
     }
 
@@ -373,6 +387,10 @@ class HomeScreenViewModelTest {
             runCurrent()
 
             assertEquals(ClaudeMessage("assistant", rawReply), captured.last()[1])
+            assertEquals(
+                List(2) { "Partial reply\n\n[Response reached the token limit.]" },
+                viewModel.conversation.map { it.displayText },
+            )
         }
     }
 

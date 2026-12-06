@@ -174,10 +174,10 @@ class HomeScreenViewModel internal constructor(
     private val _state = MutableStateFlow<State>(State.Idle)
     val state: StateFlow<State> = _state
     private var requestJob: Job? = null
-    private var context = emptyList<ClaudeMessage>()
-    private var lastAnswer: State.Answer? = null
+    var conversation = emptyList<State.Answer>()
+        private set
     val hasConversationContext: Boolean
-        get() = context.isNotEmpty()
+        get() = conversation.isNotEmpty()
 
     // Hoisted into the ViewModel so the instance survives navigation and reset.
     // The embedded keyboard binds to this state once; recreating it (e.g. via
@@ -185,8 +185,7 @@ class HomeScreenViewModel internal constructor(
     val questionState = TextFieldState()
 
     fun newQuestion() {
-        context = emptyList()
-        lastAnswer = null
+        conversation = emptyList()
         questionState.clearText()
         editQuestion()
     }
@@ -198,7 +197,7 @@ class HomeScreenViewModel internal constructor(
     }
 
     override fun onBackPressed(): Boolean {
-        val answer = lastAnswer ?: return false
+        val answer = conversation.lastOrNull() ?: return false
         if (_state.value != State.Idle) return false
         questionState.clearText()
         _state.value = answer
@@ -224,7 +223,12 @@ class HomeScreenViewModel internal constructor(
     }
 
     private fun submitQuestion(question: String) {
-        val messages = context + ClaudeMessage(role = "user", content = question)
+        val messages = conversation.flatMap { turn ->
+            listOf(
+                ClaudeMessage(role = "user", content = turn.question),
+                ClaudeMessage(role = "assistant", content = turn.rawText),
+            )
+        } + ClaudeMessage(role = "user", content = question)
         _state.value = State.Loading(question)
         requestJob = viewModelScope.launch {
             val result = try {
@@ -236,9 +240,7 @@ class HomeScreenViewModel internal constructor(
             }
             ensureActive()
             if (result is State.Answer) {
-                lastAnswer = result
-                context = (messages + ClaudeMessage(role = "assistant", content = result.rawText))
-                    .takeLast(MAX_CONTEXT_TURNS * 2)
+                conversation = (conversation + result).takeLast(MAX_CONTEXT_TURNS)
             }
             _state.value = result
         }
@@ -397,6 +399,14 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                     modifier = Modifier.padding(top = 1f.gridUnitsAsDp()),
                 )
             }
+            LightBottomBar(
+                items = listOf(
+                    LightBarButton.Text(
+                        text = "VIEW CONVERSATION",
+                        onClick = { navigateTo({ ConversationScreen(it, viewModel.conversation) }) },
+                    ),
+                ),
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -452,6 +462,51 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
             LightBottomBar(
                 items = listOf(LightBarButton.Text(text = "EDIT QUESTION", onClick = ::editCurrentQuestion)),
             )
+        }
+    }
+}
+
+private class ConversationScreen(
+    sealedActivity: SealedLightActivity,
+    private val turns: List<HomeScreenViewModel.State.Answer>,
+) : SimpleLightScreen<Unit>(sealedActivity) {
+    @Composable
+    override fun Content() {
+        val themeColors by LightThemeController.colors.collectAsState()
+        LightTheme(colors = themeColors) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(LightThemeTokens.colors.background),
+            ) {
+                LightTopBar(
+                    leftButton = LightBarButton.LightIcon(
+                        icon = LightIcons.BACK,
+                        onClick = { goBack() },
+                        contentDescription = "Back",
+                    ),
+                    center = LightTopBarCenter.Text("Conversation"),
+                    modifier = Modifier.padding(bottom = 0.5f.gridUnitsAsDp()),
+                )
+                LightScrollView(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 1f.gridUnitsAsDp()),
+                ) {
+                    turns.forEach { turn ->
+                        LightText(text = turn.question, variant = LightTextVariant.Heading)
+                        LightText(
+                            text = turn.displayText,
+                            variant = LightTextVariant.Copy,
+                            modifier = Modifier.padding(
+                                top = 1f.gridUnitsAsDp(),
+                                bottom = 1.5f.gridUnitsAsDp(),
+                            ),
+                        )
+                    }
+                }
+            }
         }
     }
 }
