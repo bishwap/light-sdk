@@ -173,10 +173,10 @@ class HueViewModel(
 
     fun refreshLights() {
         if ((_uiState.value.mode as? HueScreenMode.Lights)?.busy != false) return
-        loadLights()
+        loadLights(refreshScenes = true)
     }
 
-    private fun loadLights() {
+    private fun loadLights(refreshScenes: Boolean = false) {
         val bridge = savedBridge.value
         if (bridge == null) {
             startDiscovery()
@@ -199,18 +199,31 @@ class HueViewModel(
                 onSuccess = { lights ->
                     val config = async { api.fetchConfig(ip, bridge.id) }
                     val roomList = async { api.listRooms(ip, bridge.id, bridge.key) }
+                    val cachedScenes = (current as? HueScreenMode.Lights)?.scenes
+                    val sceneList = if (refreshScenes && cachedScenes != null) {
+                        async { api.listScenes(ip, bridge.id, bridge.key) }
+                    } else {
+                        null
+                    }
                     val name = config.await().getOrNull()?.name?.ifBlank { null } ?: "Hue"
                     val rooms = roomList.await().getOrDefault(emptyList())
+                    val sceneResult = sceneList?.await()
+                    val sceneError = sceneResult?.exceptionOrNull()
                     if (savedBridge.value != bridge) return@fold
+                    if (sceneError is UnauthorizedException) {
+                        forgetBridge()
+                        return@fold
+                    }
                     if (ip != bridge.ip && !updateBridgeIp(bridge, ip)) return@fold
                     setMode(
                         HueScreenMode.Lights(
                             bridgeName = name,
                             lights = lights,
                             rooms = rooms,
-                            scenes = (current as? HueScreenMode.Lights)?.scenes,
+                            scenes = if (sceneResult == null) cachedScenes else sceneResult.getOrNull(),
                         ),
                     )
+                    if (sceneError != null) showError(sceneError.friendlyMessage())
                 },
                 onFailure = { error ->
                     if (error is UnauthorizedException) {
