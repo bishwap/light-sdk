@@ -3,6 +3,7 @@ package com.thelightphone.sample
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.preferencesOf
 import androidx.lifecycle.ViewModelStore
 import java.io.IOException
 import kotlin.test.Test
@@ -87,18 +88,65 @@ class HomeScreenViewModelTest {
         }
     }
 
+    @Test
+    fun askUsesDefaultModelWhenNoneIsSaved() = runTest {
+        val captured = mutableListOf<ClaudeRequest>()
+        val prefs = preferencesOf(AskClaudePreferences.ANTHROPIC_API_KEY to "sk-test-key")
+        withViewModel(
+            keys = flowOf(prefs),
+            sendRequest = { _, request ->
+                captured += request
+                HomeScreenViewModel.State.Answer(request.messages.single().content, "ok")
+            },
+        ) { viewModel ->
+            viewModel.questionState.edit { append("Hello") }
+            viewModel.ask()
+            runCurrent()
+            assertEquals(1, captured.size)
+            assertEquals(ClaudeModel.DEFAULT.id, captured.single().model)
+            assertEquals(HomeScreenViewModel.State.Answer("Hello", "ok"), viewModel.state.value)
+        }
+    }
+
+    @Test
+    fun askUsesSelectedModelFromPreferences() = runTest {
+        val captured = mutableListOf<ClaudeRequest>()
+        val prefs = preferencesOf(
+            AskClaudePreferences.ANTHROPIC_API_KEY to "sk-test-key",
+            AskClaudePreferences.CLAUDE_MODEL to ClaudeModel.SONNET.id,
+        )
+        withViewModel(
+            keys = flowOf(prefs),
+            sendRequest = { _, request ->
+                captured += request
+                HomeScreenViewModel.State.Answer(request.messages.single().content, "sonnet reply")
+            },
+        ) { viewModel ->
+            viewModel.questionState.edit { append("Explain tides") }
+            viewModel.ask()
+            runCurrent()
+            assertEquals(1, captured.size)
+            assertEquals(ClaudeModel.SONNET.id, captured.single().model)
+            assertEquals(HomeScreenViewModel.State.Answer("Explain tides", "sonnet reply"), viewModel.state.value)
+        }
+    }
+
     private fun TestScope.withViewModel(
         keys: Flow<Preferences>,
+        sendRequest: (suspend (apiKey: String, request: ClaudeRequest) -> HomeScreenViewModel.State)? = null,
         block: (HomeScreenViewModel) -> Unit,
     ) {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val store = ViewModelStore()
         try {
-            val viewModel = HomeScreenViewModel(object : DataStore<Preferences> {
-                override val data = keys
-                override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
-                    error("Unexpected preferences write")
-            })
+            val viewModel = HomeScreenViewModel(
+                dataStore = object : DataStore<Preferences> {
+                    override val data = keys
+                    override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
+                        error("Unexpected preferences write")
+                },
+                sendRequest = sendRequest,
+            )
             store.put("askClaude", viewModel)
             block(viewModel)
         } finally {

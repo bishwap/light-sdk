@@ -58,20 +58,19 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-private const val CLAUDE_MODEL = "claude-haiku-4-5"
 private const val CLAUDE_MAX_TOKENS = 1024
 private const val CLAUDE_MESSAGES_URL = "https://api.anthropic.com/v1/messages"
 private const val ANTHROPIC_VERSION = "2023-06-01"
 private const val CLAUDE_REQUEST_TIMEOUT_MILLIS = 60_000L
 
 @Serializable
-private data class ClaudeMessage(
+internal data class ClaudeMessage(
     val role: String,
     val content: String,
 )
 
 @Serializable
-private data class ClaudeRequest(
+internal data class ClaudeRequest(
     val model: String,
     @SerialName("max_tokens") val maxTokens: Int,
     val messages: List<ClaudeMessage>,
@@ -99,9 +98,12 @@ private data class ClaudeErrorResponse(
     val error: ClaudeErrorDetail = ClaudeErrorDetail(),
 )
 
-class HomeScreenViewModel(
+class HomeScreenViewModel internal constructor(
     private val dataStore: DataStore<Preferences>,
+    private val sendRequest: (suspend (apiKey: String, request: ClaudeRequest) -> State)? = null,
 ) : LightViewModel<Unit>() {
+
+    constructor(dataStore: DataStore<Preferences>) : this(dataStore, null)
 
     sealed class State {
         data object Idle : State()
@@ -160,22 +162,25 @@ class HomeScreenViewModel(
     }
 
     private suspend fun requestAnswer(question: String): State {
-        val apiKey = dataStore.data.first()[AskClaudePreferences.ANTHROPIC_API_KEY]?.trim()
+        val prefs = dataStore.data.first()
+        val apiKey = prefs[AskClaudePreferences.ANTHROPIC_API_KEY]?.trim()
         if (apiKey.isNullOrEmpty()) {
             return State.Error("No API key set. Open Settings to add your Anthropic API key.")
         }
+
+        val model = ClaudeModel.fromId(prefs[AskClaudePreferences.CLAUDE_MODEL])
+        val request = ClaudeRequest(
+            model = model.id,
+            maxTokens = CLAUDE_MAX_TOKENS,
+            messages = listOf(ClaudeMessage(role = "user", content = question)),
+        )
+        sendRequest?.let { return it(apiKey, request) }
 
         val response: HttpResponse = client.post(CLAUDE_MESSAGES_URL) {
             header("x-api-key", apiKey)
             header("anthropic-version", ANTHROPIC_VERSION)
             contentType(ContentType.Application.Json)
-            setBody(
-                ClaudeRequest(
-                    model = CLAUDE_MODEL,
-                    maxTokens = CLAUDE_MAX_TOKENS,
-                    messages = listOf(ClaudeMessage(role = "user", content = question)),
-                ),
-            )
+            setBody(request)
         }
 
         if (!response.status.isSuccess()) {
