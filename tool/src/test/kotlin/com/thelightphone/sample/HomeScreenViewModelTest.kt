@@ -201,6 +201,7 @@ class HomeScreenViewModelTest {
             assertEquals("", viewModel.questionState.text.toString())
             viewModel.questionState.edit { append("Follow up") }
             viewModel.ask()
+            assertEquals(false, viewModel.onBackPressed())
             runCurrent()
             assertEquals(
                 listOf(

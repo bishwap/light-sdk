@@ -25,6 +25,7 @@ import com.thelightphone.sdk.InitialScreen
 import com.thelightphone.sdk.LightScreen
 import com.thelightphone.sdk.LightViewModel
 import com.thelightphone.sdk.SealedLightActivity
+import com.thelightphone.sdk.SimpleLightScreen
 import com.thelightphone.sdk.rememberKeyboardOptions
 import com.thelightphone.sdk.ui.LightBarButton
 import com.thelightphone.sdk.ui.LightBottomBar
@@ -293,22 +294,25 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
 
     @Composable
     private fun QuestionInput() {
-        val keyboardOptionsFlow = rememberKeyboardOptions()
-        LightTextInputEditor(
-            title = if (viewModel.hasConversationContext) "Follow up" else "Ask Claude",
-            state = viewModel.questionState,
-            keyboardOptionsFlow = keyboardOptionsFlow,
-            submitLabel = "ASK",
-            submitIcon = LightIcons.SEARCH,
+        QuestionEditor(
+            title = "Ask Claude",
+            viewModel = viewModel,
             onSubmit = { viewModel.ask() },
             onBack = { goBack() },
-            leftBottomBarItem = LightBarButton.LightIcon(
-                icon = LightIcons.SETTINGS,
-                onClick = { navigateTo(::SettingsScreen) },
-                contentDescription = "Settings",
-            ),
-            modifier = Modifier.fillMaxSize(),
+            onSettings = { navigateTo(::SettingsScreen) },
         )
+    }
+
+    private fun openFollowUp() {
+        viewModel.followUp()
+        navigateTo({ FollowUpScreen(it, viewModel) })
+    }
+
+    private fun editCurrentQuestion() {
+        viewModel.editQuestion()
+        if (viewModel.hasConversationContext) {
+            navigateTo({ FollowUpScreen(it, viewModel) })
+        }
     }
 
     @Composable
@@ -333,7 +337,7 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                 )
             }
             LightBottomBar(
-                items = listOf(LightBarButton.Text(text = "CANCEL", onClick = viewModel::editQuestion)),
+                items = listOf(LightBarButton.Text(text = "CANCEL", onClick = ::editCurrentQuestion)),
             )
         }
     }
@@ -381,7 +385,7 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                     text = "FOLLOW UP",
                     variant = LightTextVariant.Button,
                     modifier = Modifier.fillMaxHeight()
-                        .lightClickable(role = Role.Button, onClick = viewModel::followUp)
+                        .lightClickable(role = Role.Button, onClick = ::openFollowUp)
                         .wrapContentHeight(),
                 )
             }
@@ -409,7 +413,7 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
             }
             LightBottomBar(
                 items = listOf(
-                    LightBarButton.Text(text = "EDIT QUESTION", onClick = viewModel::editQuestion),
+                    LightBarButton.Text(text = "EDIT QUESTION", onClick = ::editCurrentQuestion),
                     LightBarButton.LightIcon(
                         icon = LightIcons.SETTINGS,
                         onClick = { navigateTo(::SettingsScreen) },
@@ -419,4 +423,55 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
             )
         }
     }
+}
+
+private class FollowUpScreen(
+    sealedActivity: SealedLightActivity,
+    private val viewModel: HomeScreenViewModel,
+) : SimpleLightScreen<Unit>(sealedActivity) {
+    @Composable
+    override fun Content() {
+        val themeColors by LightThemeController.colors.collectAsState()
+        LightTheme(colors = themeColors) {
+            QuestionEditor(
+                title = "Follow up",
+                viewModel = viewModel,
+                onSubmit = {
+                    viewModel.ask()
+                    if (viewModel.state.value != HomeScreenViewModel.State.Idle) goBack()
+                },
+                onBack = { goBack() },
+                onSettings = { navigateTo(::SettingsScreen) },
+            )
+        }
+    }
+
+    override fun onScreenDestroy() {
+        viewModel.onBackPressed()
+    }
+}
+
+@Composable
+private fun QuestionEditor(
+    title: String,
+    viewModel: HomeScreenViewModel,
+    onSubmit: () -> Unit,
+    onBack: () -> Unit,
+    onSettings: () -> Unit,
+) {
+    LightTextInputEditor(
+        title = title,
+        state = viewModel.questionState,
+        keyboardOptionsFlow = rememberKeyboardOptions(),
+        submitLabel = "ASK",
+        submitIcon = LightIcons.SEARCH,
+        onSubmit = { onSubmit() },
+        onBack = onBack,
+        leftBottomBarItem = LightBarButton.LightIcon(
+            icon = LightIcons.SETTINGS,
+            onClick = onSettings,
+            contentDescription = "Settings",
+        ),
+        modifier = Modifier.fillMaxSize(),
+    )
 }
