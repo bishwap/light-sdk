@@ -30,6 +30,9 @@ private data class CreateUserRequest(
 @Serializable
 private data class OnStateRequest(val on: Boolean)
 
+@Serializable
+private data class RecallSceneRequest(val scene: String)
+
 internal class HueApi {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -113,6 +116,11 @@ internal class HueApi {
         decodeHueRooms(json, body)
     }
 
+    suspend fun listScenes(ip: String, bridgeId: String, appKey: String): Result<List<UiScene>> = runCatching {
+        val body = withBridgeClient(bridgeId) { it.get("https://$ip/api/$appKey/scenes").bodyAsText() }
+        decodeHueScenes(json, body)
+    }
+
     suspend fun setLightOn(ip: String, bridgeId: String, appKey: String, lightId: String, on: Boolean): Result<Unit> =
         runCatching {
             val body = withBridgeClient(bridgeId) { client ->
@@ -128,11 +136,23 @@ internal class HueApi {
     suspend fun setAllLightsOn(ip: String, bridgeId: String, appKey: String, on: Boolean): Result<Unit> =
         setGroupOn(ip, bridgeId, appKey, "0", on)
 
-    suspend fun setGroupOn(ip: String, bridgeId: String, appKey: String, groupId: String, on: Boolean): Result<Unit> = runCatching {
+    suspend fun setGroupOn(ip: String, bridgeId: String, appKey: String, groupId: String, on: Boolean): Result<Unit> =
+        setGroupAction(ip, bridgeId, appKey, groupId, OnStateRequest(on))
+
+    suspend fun recallScene(ip: String, bridgeId: String, appKey: String, scene: UiScene): Result<Unit> =
+        setGroupAction(ip, bridgeId, appKey, scene.roomId, RecallSceneRequest(scene.id))
+
+    private suspend inline fun <reified T : Any> setGroupAction(
+        ip: String,
+        bridgeId: String,
+        appKey: String,
+        groupId: String,
+        action: T,
+    ): Result<Unit> = runCatching {
         val body = withBridgeClient(bridgeId) { client ->
             client.put("https://$ip/api/$appKey/groups/$groupId/action") {
                 contentType(ContentType.Application.Json)
-                setBody(OnStateRequest(on))
+                setBody(action)
             }.bodyAsText()
         }
         throwOnHueError(json, body)
@@ -150,6 +170,17 @@ internal fun decodeHueRooms(json: Json, body: String): List<UiRoom> {
             val anyOn = group.state?.anyOn
             if (group.type != "Room" || anyOn == null) null
             else UiRoom(id, group.name.ifBlank { "Room $id" }, anyOn)
+        }
+        .sortedBy { it.name.lowercase() }
+}
+
+internal fun decodeHueScenes(json: Json, body: String): List<UiScene> {
+    throwOnHueError(json, body)
+    return json.decodeFromString<Map<String, HueScene>>(body)
+        .mapNotNull { (id, scene) ->
+            val group = scene.group
+            if (scene.type != "GroupScene" || group.isNullOrBlank() || scene.name.isBlank() || id.isBlank()) null
+            else UiScene(id, scene.name, group)
         }
         .sortedBy { it.name.lowercase() }
 }

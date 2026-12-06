@@ -109,9 +109,12 @@ class HueHomeScreen(sealedActivity: SealedLightActivity) :
                             bridgeName = mode.bridgeName,
                             lights = mode.lights,
                             rooms = mode.rooms,
+                            scenes = mode.scenes,
                             busy = mode.busy,
                             onToggle = viewModel::toggleLight,
                             onToggleRoom = viewModel::toggleRoom,
+                            onToggleScenes = viewModel::toggleScenes,
+                            onRecallScene = viewModel::recallScene,
                             onAllOff = viewModel::turnAllOff,
                             onAllOn = viewModel::turnAllOn,
                             onRefresh = viewModel::refreshLights,
@@ -271,9 +274,12 @@ private fun LightsContent(
     bridgeName: String,
     lights: List<UiLight>,
     rooms: List<UiRoom>,
+    scenes: List<UiScene>?,
     busy: Boolean,
     onToggle: (UiLight) -> Unit,
     onToggleRoom: (UiRoom) -> Unit,
+    onToggleScenes: () -> Unit,
+    onRecallScene: (UiScene) -> Unit,
     onAllOff: () -> Unit,
     onAllOn: () -> Unit,
     onRefresh: () -> Unit,
@@ -310,6 +316,7 @@ private fun LightsContent(
                 rooms.forEach { room ->
                     PowerRow(name = room.name, on = room.anyOn, enabled = !busy) { onToggleRoom(room) }
                 }
+                SceneControls(rooms, scenes, busy, onToggleScenes, onRecallScene)
                 LightText(
                     text = "Lights",
                     variant = LightTextVariant.Heading,
@@ -346,6 +353,49 @@ private fun LightsContent(
                 ),
             ),
         )
+    }
+}
+
+@Composable
+private fun SceneControls(
+    rooms: List<UiRoom>,
+    scenes: List<UiScene>?,
+    busy: Boolean,
+    onToggle: () -> Unit,
+    onRecall: (UiScene) -> Unit,
+) {
+    LightText(
+        text = if (scenes == null) "Show room scenes" else "Hide room scenes",
+        variant = LightTextVariant.Copy,
+        modifier = Modifier
+            .fillMaxWidth()
+            .lightClickable(enabled = !busy, onClick = onToggle)
+            .padding(vertical = 0.5f.gridUnitsAsDp()),
+    )
+    if (scenes == null) return
+
+    val byRoom = scenes.groupBy { it.roomId }
+    if (rooms.none { it.id in byRoom }) {
+        LightText(text = "No saved room scenes.", variant = LightTextVariant.Detail, lighten = true)
+    }
+    rooms.forEach { room ->
+        val roomScenes = byRoom[room.id] ?: return@forEach
+        LightText(
+            text = room.name,
+            variant = LightTextVariant.Detail,
+            lighten = true,
+            modifier = Modifier.padding(top = 0.5f.gridUnitsAsDp()),
+        )
+        roomScenes.forEach { scene ->
+            LightText(
+                text = scene.name,
+                variant = LightTextVariant.Copy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .lightClickable(enabled = !busy) { onRecall(scene) }
+                    .padding(vertical = 0.5f.gridUnitsAsDp()),
+            )
+        }
     }
 }
 

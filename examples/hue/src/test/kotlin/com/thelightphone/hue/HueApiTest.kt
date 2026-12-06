@@ -52,4 +52,32 @@ class HueApiTest {
             decodeHueRooms(json, """[{"error":{"type":3,"description":"Resource not available"}}]""")
         }
     }
+
+    @Test
+    fun onlyNamedGroupScenesWithAGroupAreListedInNameOrder() {
+        val scenes = decodeHueScenes(
+            json,
+            """
+                {
+                    "night":{"name":"Nightlight","type":"GroupScene","group":"7","recycle":false},
+                    "bright":{"name":"Bright","type":"GroupScene","group":"2"},
+                    "legacy":{"name":"Legacy","type":"LightScene","lights":["1"]},
+                    "unassigned":{"name":"Unassigned","type":"GroupScene"},
+                    "unnamed":{"name":" ","type":"GroupScene","group":"7"}
+                }
+            """,
+        )
+        assertEquals(
+            listOf(UiScene("bright", "Bright", "2"), UiScene("night", "Nightlight", "7")),
+            scenes,
+        )
+    }
+
+    @Test
+    fun emptyScenesAreSupportedAndUnauthorizedBridgeRequiresPairing() {
+        assertEquals(emptyList<UiScene>(), decodeHueScenes(json, "{}"))
+        assertFailsWith<UnauthorizedException> {
+            decodeHueScenes(json, """[{"error":{"type":1,"description":"unauthorized user"}}]""")
+        }
+    }
 }

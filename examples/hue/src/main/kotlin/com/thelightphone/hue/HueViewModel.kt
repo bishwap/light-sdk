@@ -28,6 +28,7 @@ sealed class HueScreenMode {
         val lights: List<UiLight>,
         val rooms: List<UiRoom> = emptyList(),
         val busy: Boolean = false,
+        val scenes: List<UiScene>? = null,
     ) : HueScreenMode()
 }
 
@@ -202,7 +203,14 @@ class HueViewModel(
                     val rooms = roomList.await().getOrDefault(emptyList())
                     if (savedBridge.value != bridge) return@fold
                     if (ip != bridge.ip && !updateBridgeIp(bridge, ip)) return@fold
-                    setMode(HueScreenMode.Lights(bridgeName = name, lights = lights, rooms = rooms))
+                    setMode(
+                        HueScreenMode.Lights(
+                            bridgeName = name,
+                            lights = lights,
+                            rooms = rooms,
+                            scenes = (current as? HueScreenMode.Lights)?.scenes,
+                        ),
+                    )
                 },
                 onFailure = { error ->
                     if (error is UnauthorizedException) {
@@ -234,6 +242,37 @@ class HueViewModel(
         updateLightsMode { it.copy(busy = true) }
         viewModelScope.launch(Dispatchers.IO) {
             api.setGroupOn(bridge.ip, bridge.id, bridge.key, room.id, !room.anyOn).fold(
+                onSuccess = { loadLights() },
+                onFailure = { error -> onCommandFailure(error) },
+            )
+        }
+    }
+
+    fun toggleScenes() {
+        val bridge = bridgeReadyForCommand() ?: return
+        val mode = _uiState.value.mode as? HueScreenMode.Lights ?: return
+        if (mode.scenes != null) {
+            updateLightsMode { it.copy(scenes = null) }
+            return
+        }
+        updateLightsMode { it.copy(busy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = api.listScenes(bridge.ip, bridge.id, bridge.key)
+            if (savedBridge.value != bridge) return@launch
+            result.fold(
+                onSuccess = { scenes -> updateLightsMode { it.copy(scenes = scenes, busy = false) } },
+                onFailure = { error -> onCommandFailure(error) },
+            )
+        }
+    }
+
+    fun recallScene(scene: UiScene) {
+        val bridge = bridgeReadyForCommand() ?: return
+        updateLightsMode { it.copy(busy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = api.recallScene(bridge.ip, bridge.id, bridge.key, scene)
+            if (savedBridge.value != bridge) return@launch
+            result.fold(
                 onSuccess = { loadLights() },
                 onFailure = { error -> onCommandFailure(error) },
             )
