@@ -446,13 +446,11 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                     lighten = true,
                 )
             }
+            if (error.retryQuestion != null) {
+                LightBottomBar(items = listOf(LightBarButton.Text(text = "RETRY", onClick = viewModel::retry)))
+            }
             LightBottomBar(
-                items = buildList {
-                    add(LightBarButton.Text(text = "EDIT QUESTION", onClick = ::editCurrentQuestion))
-                    if (error.retryQuestion != null) {
-                        add(LightBarButton.Text(text = "RETRY", onClick = viewModel::retry))
-                    }
-                },
+                items = listOf(LightBarButton.Text(text = "EDIT QUESTION", onClick = ::editCurrentQuestion)),
             )
         }
     }
