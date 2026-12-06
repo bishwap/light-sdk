@@ -18,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import com.thelightphone.sdk.InitialScreen
 import com.thelightphone.sdk.LightScreen
@@ -40,6 +41,7 @@ import com.thelightphone.sdk.ui.LightTopBar
 import com.thelightphone.sdk.ui.LightTopBarCenter
 import com.thelightphone.sdk.ui.gridUnitsAsDp
 import com.thelightphone.sdk.ui.lightClickable
+import kotlin.math.roundToInt
 
 @InitialScreen
 class HueHomeScreen(sealedActivity: SealedLightActivity) :
@@ -112,6 +114,7 @@ class HueHomeScreen(sealedActivity: SealedLightActivity) :
                             scenes = mode.scenes,
                             busy = mode.busy,
                             onToggle = viewModel::toggleLight,
+                            onAdjustBrightness = viewModel::adjustBrightness,
                             onToggleRoom = viewModel::toggleRoom,
                             onToggleScenes = viewModel::toggleScenes,
                             onRecallScene = viewModel::recallScene,
@@ -277,6 +280,7 @@ private fun LightsContent(
     scenes: List<UiScene>?,
     busy: Boolean,
     onToggle: (UiLight) -> Unit,
+    onAdjustBrightness: (String, Boolean) -> Unit,
     onToggleRoom: (UiRoom) -> Unit,
     onToggleScenes: () -> Unit,
     onRecallScene: (UiScene) -> Unit,
@@ -333,6 +337,11 @@ private fun LightsContent(
                 lights.forEach { light ->
                     PowerRow(name = light.name, on = light.on, enabled = !busy, lighten = !light.reachable) {
                         onToggle(light)
+                    }
+                    light.adjustableBrightness?.let { brightness ->
+                        BrightnessRow(light.name, brightness, enabled = !busy) { brighter ->
+                            onAdjustBrightness(light.id, brighter)
+                        }
                     }
                 }
             }
@@ -396,6 +405,38 @@ private fun SceneControls(
                     .padding(vertical = 0.5f.gridUnitsAsDp()),
             )
         }
+    }
+}
+
+@Composable
+private fun BrightnessRow(name: String, brightness: Int, enabled: Boolean, onAdjust: (Boolean) -> Unit) {
+    val percent = (brightness * 100f / HUE_BRIGHTNESS_RANGE.last).roundToInt().coerceAtLeast(1)
+    val canDim = enabled && brightness > HUE_BRIGHTNESS_RANGE.first
+    val canBrighten = enabled && brightness < HUE_BRIGHTNESS_RANGE.last
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 0.5f.gridUnitsAsDp()),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        LightText(
+            text = "Dim",
+            variant = LightTextVariant.Copy,
+            lighten = !canDim,
+            modifier = Modifier
+                .lightClickable(enabled = canDim, onClickLabel = "Dim $name", role = Role.Button) { onAdjust(false) }
+                .padding(0.5f.gridUnitsAsDp()),
+        )
+        LightText(text = "$percent%", variant = LightTextVariant.Copy)
+        LightText(
+            text = "Brighten",
+            variant = LightTextVariant.Copy,
+            lighten = !canBrighten,
+            modifier = Modifier
+                .lightClickable(enabled = canBrighten, onClickLabel = "Brighten $name", role = Role.Button) {
+                    onAdjust(true)
+                }
+                .padding(0.5f.gridUnitsAsDp()),
+        )
     }
 }
 

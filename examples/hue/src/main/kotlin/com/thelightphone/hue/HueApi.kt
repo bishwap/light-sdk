@@ -30,6 +30,15 @@ private data class CreateUserRequest(
 @Serializable
 private data class OnStateRequest(val on: Boolean)
 
+internal val HUE_BRIGHTNESS_RANGE = 1..254
+
+@Serializable
+internal data class BrightnessStateRequest(val bri: Int) {
+    init {
+        require(bri in HUE_BRIGHTNESS_RANGE)
+    }
+}
+
 @Serializable
 private data class RecallSceneRequest(val scene: String)
 
@@ -98,17 +107,7 @@ internal class HueApi {
 
     suspend fun listLights(ip: String, bridgeId: String, appKey: String): Result<List<UiLight>> = runCatching {
         val body = withBridgeClient(bridgeId) { it.get("https://$ip/api/$appKey/lights").bodyAsText() }
-        throwOnHueError(json, body)
-        json.decodeFromString<Map<String, HueLight>>(body)
-            .map { (id, light) ->
-                UiLight(
-                    id = id,
-                    name = light.name.ifBlank { "Light $id" },
-                    on = light.state.on,
-                    reachable = light.state.reachable,
-                )
-            }
-            .sortedBy { it.name.lowercase() }
+        decodeHueLights(json, body)
     }
 
     suspend fun listRooms(ip: String, bridgeId: String, appKey: String): Result<List<UiRoom>> = runCatching {
@@ -122,11 +121,23 @@ internal class HueApi {
     }
 
     suspend fun setLightOn(ip: String, bridgeId: String, appKey: String, lightId: String, on: Boolean): Result<Unit> =
+        setLightState(ip, bridgeId, appKey, lightId, OnStateRequest(on))
+
+    suspend fun setLightBrightness(ip: String, bridgeId: String, appKey: String, lightId: String, bri: Int): Result<Unit> =
+        setLightState(ip, bridgeId, appKey, lightId, BrightnessStateRequest(bri))
+
+    private suspend inline fun <reified T : Any> setLightState(
+        ip: String,
+        bridgeId: String,
+        appKey: String,
+        lightId: String,
+        state: T,
+    ): Result<Unit> =
         runCatching {
             val body = withBridgeClient(bridgeId) { client ->
                 client.put("https://$ip/api/$appKey/lights/$lightId/state") {
                     contentType(ContentType.Application.Json)
-                    setBody(OnStateRequest(on))
+                    setBody(state)
                 }.bodyAsText()
             }
             throwOnHueError(json, body)
@@ -161,6 +172,21 @@ internal class HueApi {
     fun close() {
         cloudClient.close()
     }
+}
+
+internal fun decodeHueLights(json: Json, body: String): List<UiLight> {
+    throwOnHueError(json, body)
+    return json.decodeFromString<Map<String, HueLight>>(body)
+        .map { (id, light) ->
+            UiLight(
+                id = id,
+                name = light.name.ifBlank { "Light $id" },
+                on = light.state.on,
+                reachable = light.state.reachable,
+                brightness = light.state.bri?.takeIf { it in HUE_BRIGHTNESS_RANGE },
+            )
+        }
+        .sortedBy { it.name.lowercase() }
 }
 
 internal fun decodeHueRooms(json: Json, body: String): List<UiRoom> {
@@ -202,4 +228,7 @@ data class UiLight(
     val name: String,
     val on: Boolean,
     val reachable: Boolean,
-)
+    val brightness: Int? = null,
+) {
+    internal val adjustableBrightness: Int? get() = brightness.takeIf { on && reachable }
+}

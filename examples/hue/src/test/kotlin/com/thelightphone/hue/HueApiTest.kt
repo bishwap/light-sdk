@@ -1,5 +1,6 @@
 package com.thelightphone.hue
 
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -23,6 +24,38 @@ class HueApiTest {
     fun successfulReadsAndCommandsAreNotErrors() {
         throwOnHueError(json, """{"1":{"name":"Lamp"}}""")
         throwOnHueError(json, """[{"success":{"/lights/1/state/on":true}}]""")
+    }
+
+    @Test
+    fun brightnessIsAdjustableOnlyForReachableDimmableLightsThatAreOn() {
+        val lights = decodeHueLights(
+            json,
+            """
+                {
+                    "1":{"name":"Lamp","state":{"on":true,"bri":120}},
+                    "2":{"name":"Outlet","state":{"on":true}},
+                    "3":{"name":"Offline","state":{"on":true,"reachable":false,"bri":100}},
+                    "4":{"name":"Off","state":{"on":false,"bri":90}},
+                    "5":{"name":"Invalid","state":{"on":true,"bri":255}}
+                }
+            """,
+        ).associateBy { it.id }
+        assertEquals(120, lights.getValue("1").adjustableBrightness)
+        assertEquals(null, lights.getValue("2").brightness)
+        assertEquals(100, lights.getValue("3").brightness)
+        assertEquals(null, lights.getValue("3").adjustableBrightness)
+        assertEquals(90, lights.getValue("4").brightness)
+        assertEquals(null, lights.getValue("4").adjustableBrightness)
+        assertEquals(null, lights.getValue("5").brightness)
+    }
+
+    @Test
+    fun brightnessRequestChangesBrightnessWithoutSettingPower() {
+        assertEquals("""{"bri":95}""", json.encodeToString(BrightnessStateRequest(95)))
+        assertEquals("""{"bri":1}""", json.encodeToString(BrightnessStateRequest(1)))
+        assertEquals("""{"bri":254}""", json.encodeToString(BrightnessStateRequest(254)))
+        assertFailsWith<IllegalArgumentException> { BrightnessStateRequest(0) }
+        assertFailsWith<IllegalArgumentException> { BrightnessStateRequest(255) }
     }
 
     @Test
