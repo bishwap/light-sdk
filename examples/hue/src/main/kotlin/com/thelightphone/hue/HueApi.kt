@@ -108,6 +108,11 @@ internal class HueApi {
             .sortedBy { it.name.lowercase() }
     }
 
+    suspend fun listRooms(ip: String, bridgeId: String, appKey: String): Result<List<UiRoom>> = runCatching {
+        val body = withBridgeClient(bridgeId) { it.get("https://$ip/api/$appKey/groups").bodyAsText() }
+        decodeHueRooms(json, body)
+    }
+
     suspend fun setLightOn(ip: String, bridgeId: String, appKey: String, lightId: String, on: Boolean): Result<Unit> =
         runCatching {
             val body = withBridgeClient(bridgeId) { client ->
@@ -120,9 +125,12 @@ internal class HueApi {
         }
 
     /** Group 0 is the special "all lights" group on every bridge. */
-    suspend fun setAllLightsOn(ip: String, bridgeId: String, appKey: String, on: Boolean): Result<Unit> = runCatching {
+    suspend fun setAllLightsOn(ip: String, bridgeId: String, appKey: String, on: Boolean): Result<Unit> =
+        setGroupOn(ip, bridgeId, appKey, "0", on)
+
+    suspend fun setGroupOn(ip: String, bridgeId: String, appKey: String, groupId: String, on: Boolean): Result<Unit> = runCatching {
         val body = withBridgeClient(bridgeId) { client ->
-            client.put("https://$ip/api/$appKey/groups/0/action") {
+            client.put("https://$ip/api/$appKey/groups/$groupId/action") {
                 contentType(ContentType.Application.Json)
                 setBody(OnStateRequest(on))
             }.bodyAsText()
@@ -133,6 +141,17 @@ internal class HueApi {
     fun close() {
         cloudClient.close()
     }
+}
+
+internal fun decodeHueRooms(json: Json, body: String): List<UiRoom> {
+    throwOnHueError(json, body)
+    return json.decodeFromString<Map<String, HueGroup>>(body)
+        .mapNotNull { (id, group) ->
+            val anyOn = group.state?.anyOn
+            if (group.type != "Room" || anyOn == null) null
+            else UiRoom(id, group.name.ifBlank { "Room $id" }, anyOn)
+        }
+        .sortedBy { it.name.lowercase() }
 }
 
 internal fun throwOnHueError(json: Json, body: String) {

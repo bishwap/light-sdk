@@ -1,5 +1,6 @@
 package com.thelightphone.hue
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /** One entry from the meethue.com N-UPnP discovery endpoint. */
@@ -50,6 +51,20 @@ data class HueLight(
     val name: String = "",
     val state: HueLightState = HueLightState(),
 )
+
+@Serializable
+internal data class HueGroup(
+    val name: String = "",
+    val type: String = "",
+    val state: HueGroupState? = null,
+)
+
+@Serializable
+internal data class HueGroupState(
+    @SerialName("any_on") val anyOn: Boolean? = null,
+)
+
+data class UiRoom(val id: String, val name: String, val anyOn: Boolean)
 
 /** Bridge error code returned when the link button has not been pressed yet. */
 internal const val HUE_LINK_BUTTON_NOT_PRESSED = 101

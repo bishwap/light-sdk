@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.thelightphone.sdk.LightViewModel
 import com.thelightphone.sdk.SimpleLightScreen
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,6 +26,7 @@ sealed class HueScreenMode {
     data class Lights(
         val bridgeName: String,
         val lights: List<UiLight>,
+        val rooms: List<UiRoom> = emptyList(),
         val busy: Boolean = false,
     ) : HueScreenMode()
 }
@@ -168,12 +170,18 @@ class HueViewModel(
         }
     }
 
-    fun loadLights() {
+    fun refreshLights() {
+        if ((_uiState.value.mode as? HueScreenMode.Lights)?.busy != false) return
+        loadLights()
+    }
+
+    private fun loadLights() {
         val bridge = savedBridge.value
         if (bridge == null) {
             startDiscovery()
             return
         }
+        updateLightsMode { it.copy(busy = true) }
         viewModelScope.launch(Dispatchers.IO) {
             if (!isHueBridgeId(bridge.id)) {
                 setMode(HueScreenMode.Lights(bridgeName = "Hue", lights = emptyList()))
@@ -188,10 +196,13 @@ class HueViewModel(
             if (savedBridge.value != bridge) return@launch
             result.fold(
                 onSuccess = { lights ->
-                    val name = api.fetchConfig(ip, bridge.id).getOrNull()?.name?.ifBlank { null } ?: "Hue"
+                    val config = async { api.fetchConfig(ip, bridge.id) }
+                    val roomList = async { api.listRooms(ip, bridge.id, bridge.key) }
+                    val name = config.await().getOrNull()?.name?.ifBlank { null } ?: "Hue"
+                    val rooms = roomList.await().getOrDefault(emptyList())
                     if (savedBridge.value != bridge) return@fold
                     if (ip != bridge.ip && !updateBridgeIp(bridge, ip)) return@fold
-                    setMode(HueScreenMode.Lights(bridgeName = name, lights = lights))
+                    setMode(HueScreenMode.Lights(bridgeName = name, lights = lights, rooms = rooms))
                 },
                 onFailure = { error ->
                     if (error is UnauthorizedException) {
@@ -207,11 +218,22 @@ class HueViewModel(
     }
 
     fun toggleLight(light: UiLight) {
-        val bridge = savedBridge.value?.takeIf { isHueBridgeId(it.id) } ?: return
+        val bridge = bridgeReadyForCommand() ?: return
         val target = !light.on
         updateLightsMode { it.copy(lights = it.lights.replacing(light.id, target), busy = true) }
         viewModelScope.launch(Dispatchers.IO) {
             api.setLightOn(bridge.ip, bridge.id, bridge.key, light.id, target).fold(
+                onSuccess = { loadLights() },
+                onFailure = { error -> onCommandFailure(error) },
+            )
+        }
+    }
+
+    fun toggleRoom(room: UiRoom) {
+        val bridge = bridgeReadyForCommand() ?: return
+        updateLightsMode { it.copy(busy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            api.setGroupOn(bridge.ip, bridge.id, bridge.key, room.id, !room.anyOn).fold(
                 onSuccess = { loadLights() },
                 onFailure = { error -> onCommandFailure(error) },
             )
@@ -223,7 +245,7 @@ class HueViewModel(
     fun turnAllOn() = setAll(true)
 
     private fun setAll(on: Boolean) {
-        val bridge = savedBridge.value?.takeIf { isHueBridgeId(it.id) } ?: return
+        val bridge = bridgeReadyForCommand() ?: return
         updateLightsMode { mode ->
             mode.copy(lights = mode.lights.map { it.copy(on = on) }, busy = true)
         }
@@ -233,6 +255,11 @@ class HueViewModel(
                 onFailure = { error -> onCommandFailure(error) },
             )
         }
+    }
+
+    private fun bridgeReadyForCommand(): SavedBridge? {
+        if ((_uiState.value.mode as? HueScreenMode.Lights)?.busy != false) return null
+        return savedBridge.value?.takeIf { isHueBridgeId(it.id) }
     }
 
     fun forgetBridge() {
