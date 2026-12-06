@@ -35,6 +35,10 @@ class HomeScreenViewModelTest {
             runCurrent()
             assertIs<HomeScreenViewModel.State.Error>(viewModel.state.value)
 
+            val error = viewModel.state.value
+            viewModel.retry()
+            assertEquals(error, viewModel.state.value)
+
             viewModel.editQuestion()
             assertEquals(HomeScreenViewModel.State.Idle, viewModel.state.value)
             assertEquals(draft, viewModel.questionState.text.toString())
@@ -287,6 +291,57 @@ class HomeScreenViewModelTest {
                 ClaudeMessage("user", draft.trim()),
             )
             assertEquals(listOf(expected, expected, expected), captured.drop(1))
+        }
+    }
+
+    @Test
+    fun retryResendsTheFailedFollowUpOnceWithoutDuplicatingTurns() = runTest {
+        val captured = mutableListOf<ClaudeRequest>()
+        val prefs = preferencesOf(AskClaudePreferences.ANTHROPIC_API_KEY to "sk-test-key")
+        withViewModel(
+            keys = flowOf(prefs),
+            sendRequest = { _, request ->
+                captured += request
+                if (captured.size == 2) throw IOException("Mock connection failure")
+                HomeScreenViewModel.State.Answer(request.messages.last().content, "Reply")
+            },
+        ) { viewModel ->
+            viewModel.questionState.edit { append("First") }
+            viewModel.ask()
+            runCurrent()
+            viewModel.followUp()
+            val draft = "  Follow-up draft  "
+            viewModel.questionState.edit { append(draft) }
+            viewModel.ask()
+            runCurrent()
+
+            val error = assertIs<HomeScreenViewModel.State.Error>(viewModel.state.value)
+            assertEquals(draft.trim(), error.retryQuestion)
+            assertEquals(draft, viewModel.questionState.text.toString())
+            assertEquals(2, captured.size)
+
+            viewModel.retry()
+            assertEquals(HomeScreenViewModel.State.Loading(draft.trim()), viewModel.state.value)
+            viewModel.retry()
+            runCurrent()
+            assertEquals(3, captured.size)
+            assertEquals(captured[1], captured[2])
+            assertEquals(HomeScreenViewModel.State.Answer(draft.trim(), "Reply"), viewModel.state.value)
+
+            viewModel.followUp()
+            viewModel.questionState.edit { append("Next") }
+            viewModel.ask()
+            runCurrent()
+            assertEquals(
+                listOf(
+                    ClaudeMessage("user", "First"),
+                    ClaudeMessage("assistant", "Reply"),
+                    ClaudeMessage("user", draft.trim()),
+                    ClaudeMessage("assistant", "Reply"),
+                    ClaudeMessage("user", "Next"),
+                ),
+                captured.last().messages,
+            )
         }
     }
 
