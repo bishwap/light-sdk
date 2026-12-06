@@ -65,6 +65,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.io.IOException
 
 private const val CLAUDE_MAX_TOKENS = 8192
 private const val MAX_CONTEXT_TURNS = 4
@@ -112,15 +113,33 @@ internal fun formatClaudeResponse(question: String, parsed: ClaudeResponse): Hom
 }
 
 @Serializable
-private data class ClaudeErrorDetail(
+internal data class ClaudeErrorDetail(
     val type: String = "",
     val message: String = "",
+    val details: ClaudeErrorDetails? = null,
 )
 
 @Serializable
-private data class ClaudeErrorResponse(
+internal data class ClaudeErrorDetails(
+    @SerialName("error_code") val errorCode: String? = null,
+)
+
+@Serializable
+internal data class ClaudeErrorResponse(
     val error: ClaudeErrorDetail = ClaudeErrorDetail(),
 )
+
+internal fun formatClaudeError(
+    question: String,
+    status: Int,
+    response: ClaudeErrorResponse?,
+): HomeScreenViewModel.State.Error {
+    val error = response?.error
+    val message = error?.message?.takeIf { it.isNotEmpty() } ?: "Request failed ($status)."
+    val temporaryStatus = status == 408 || status == 429 || status in 500..599
+    val spendCapReached = error?.details?.errorCode == "enforced_spend_limit_reached"
+    return HomeScreenViewModel.State.Error(message, question.takeIf { temporaryStatus && !spendCapReached })
+}
 
 class HomeScreenViewModel internal constructor(
     private val dataStore: DataStore<Preferences>,
@@ -140,7 +159,7 @@ class HomeScreenViewModel internal constructor(
                     rawText.trim()
                 }
         }
-        data class Error(val message: String) : State()
+        data class Error(val message: String, val retryQuestion: String? = null) : State()
     }
 
     private val client = HttpClient(OkHttp) {
@@ -195,16 +214,23 @@ class HomeScreenViewModel internal constructor(
     fun ask() {
         val trimmed = questionState.text.toString().trim()
         if (_state.value != State.Idle || trimmed.isEmpty()) return
+        submitQuestion(trimmed)
+    }
 
-        val messages = context + ClaudeMessage(role = "user", content = trimmed)
-        _state.value = State.Loading(trimmed)
+    fun retry() {
+        val error = _state.value as? State.Error ?: return
+        val question = error.retryQuestion ?: return
+        submitQuestion(question)
+    }
+
+    private fun submitQuestion(question: String) {
+        val messages = context + ClaudeMessage(role = "user", content = question)
+        _state.value = State.Loading(question)
         requestJob = viewModelScope.launch {
             val result = try {
-                requestAnswer(trimmed, messages)
+                requestAnswer(question, messages)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: HttpRequestTimeoutException) {
-                State.Error("The request timed out. Check your connection and try again.")
             } catch (e: Exception) {
                 State.Error(e.message ?: "Unknown error")
             }
@@ -231,20 +257,24 @@ class HomeScreenViewModel internal constructor(
             maxTokens = CLAUDE_MAX_TOKENS,
             messages = messages,
         )
-        sendRequest?.let { return it(apiKey, request) }
-
-        val response: HttpResponse = client.post(CLAUDE_MESSAGES_URL) {
-            header("x-api-key", apiKey)
-            header("anthropic-version", ANTHROPIC_VERSION)
-            contentType(ContentType.Application.Json)
-            setBody(request)
+        val response: HttpResponse = try {
+            sendRequest?.let { return it(apiKey, request) }
+            client.post(CLAUDE_MESSAGES_URL) {
+                header("x-api-key", apiKey)
+                header("anthropic-version", ANTHROPIC_VERSION)
+                contentType(ContentType.Application.Json)
+                setBody(request)
+            }
+        } catch (_: HttpRequestTimeoutException) {
+            return State.Error("The request timed out. Check your connection and try again.", question)
+        } catch (_: IOException) {
+            return State.Error("Couldn't reach Claude. Check your connection and try again.", question)
         }
 
         if (!response.status.isSuccess()) {
-            val detail = runCatching { response.body<ClaudeErrorResponse>().error.message }
+            val error = runCatching { response.body<ClaudeErrorResponse>() }
                 .getOrElse { if (it is CancellationException) throw it else null }
-                ?.takeIf { it.isNotEmpty() }
-            return State.Error(detail ?: "Request failed (${response.status.value}).")
+            return formatClaudeError(question, response.status.value, error)
         }
 
         val parsed: ClaudeResponse = response.body()
@@ -286,7 +316,7 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                         answer = s.displayText,
                     )
 
-                    is HomeScreenViewModel.State.Error -> ErrorContent(message = s.message)
+                    is HomeScreenViewModel.State.Error -> ErrorContent(s)
                 }
             }
         }
@@ -393,10 +423,15 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
     }
 
     @Composable
-    private fun ErrorContent(message: String) {
+    private fun ErrorContent(error: HomeScreenViewModel.State.Error) {
         Column(modifier = Modifier.fillMaxSize()) {
             LightTopBar(
                 center = LightTopBarCenter.Text("Ask Claude"),
+                rightButton = LightBarButton.LightIcon(
+                    icon = LightIcons.SETTINGS,
+                    onClick = { navigateTo(::SettingsScreen) },
+                    contentDescription = "Settings",
+                ),
                 modifier = Modifier.padding(bottom = 0.5f.gridUnitsAsDp()),
             )
             LightScrollView(
@@ -406,20 +441,16 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                     .padding(horizontal = 1f.gridUnitsAsDp()),
             ) {
                 LightText(
-                    text = message,
+                    text = error.message,
                     variant = LightTextVariant.Copy,
                     lighten = true,
                 )
             }
+            if (error.retryQuestion != null) {
+                LightBottomBar(items = listOf(LightBarButton.Text(text = "RETRY", onClick = viewModel::retry)))
+            }
             LightBottomBar(
-                items = listOf(
-                    LightBarButton.Text(text = "EDIT QUESTION", onClick = ::editCurrentQuestion),
-                    LightBarButton.LightIcon(
-                        icon = LightIcons.SETTINGS,
-                        onClick = { navigateTo(::SettingsScreen) },
-                        contentDescription = "Settings",
-                    ),
-                ),
+                items = listOf(LightBarButton.Text(text = "EDIT QUESTION", onClick = ::editCurrentQuestion)),
             )
         }
     }

@@ -22,6 +22,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.Json
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class HomeScreenViewModelTest {
@@ -34,6 +35,10 @@ class HomeScreenViewModelTest {
             assertEquals(HomeScreenViewModel.State.Loading(draft.trim()), viewModel.state.value)
             runCurrent()
             assertIs<HomeScreenViewModel.State.Error>(viewModel.state.value)
+
+            val error = viewModel.state.value
+            viewModel.retry()
+            assertEquals(error, viewModel.state.value)
 
             viewModel.editQuestion()
             assertEquals(HomeScreenViewModel.State.Idle, viewModel.state.value)
@@ -291,6 +296,57 @@ class HomeScreenViewModelTest {
     }
 
     @Test
+    fun retryResendsTheFailedFollowUpOnceWithoutDuplicatingTurns() = runTest {
+        val captured = mutableListOf<ClaudeRequest>()
+        val prefs = preferencesOf(AskClaudePreferences.ANTHROPIC_API_KEY to "sk-test-key")
+        withViewModel(
+            keys = flowOf(prefs),
+            sendRequest = { _, request ->
+                captured += request
+                if (captured.size == 2) throw IOException("Mock connection failure")
+                HomeScreenViewModel.State.Answer(request.messages.last().content, "Reply")
+            },
+        ) { viewModel ->
+            viewModel.questionState.edit { append("First") }
+            viewModel.ask()
+            runCurrent()
+            viewModel.followUp()
+            val draft = "  Follow-up draft  "
+            viewModel.questionState.edit { append(draft) }
+            viewModel.ask()
+            runCurrent()
+
+            val error = assertIs<HomeScreenViewModel.State.Error>(viewModel.state.value)
+            assertEquals(draft.trim(), error.retryQuestion)
+            assertEquals(draft, viewModel.questionState.text.toString())
+            assertEquals(2, captured.size)
+
+            viewModel.retry()
+            assertEquals(HomeScreenViewModel.State.Loading(draft.trim()), viewModel.state.value)
+            viewModel.retry()
+            runCurrent()
+            assertEquals(3, captured.size)
+            assertEquals(captured[1], captured[2])
+            assertEquals(HomeScreenViewModel.State.Answer(draft.trim(), "Reply"), viewModel.state.value)
+
+            viewModel.followUp()
+            viewModel.questionState.edit { append("Next") }
+            viewModel.ask()
+            runCurrent()
+            assertEquals(
+                listOf(
+                    ClaudeMessage("user", "First"),
+                    ClaudeMessage("assistant", "Reply"),
+                    ClaudeMessage("user", draft.trim()),
+                    ClaudeMessage("assistant", "Reply"),
+                    ClaudeMessage("user", "Next"),
+                ),
+                captured.last().messages,
+            )
+        }
+    }
+
+    @Test
     fun followUpSendsRawReplyWithoutTheTokenLimitNotice() = runTest {
         val captured = mutableListOf<List<ClaudeMessage>>()
         val prefs = preferencesOf(AskClaudePreferences.ANTHROPIC_API_KEY to "sk-test-key")
@@ -318,6 +374,24 @@ class HomeScreenViewModelTest {
 
             assertEquals(ClaudeMessage("assistant", rawReply), captured.last()[1])
         }
+    }
+
+    @Test
+    fun spendCapDoesNotOfferRetryButOrdinaryRateLimitDoes() {
+        val json = Json { ignoreUnknownKeys = true }
+        val limitMessage = "You have reached your API usage limits: monthly spend cap reached."
+        val spendCap = json.decodeFromString<ClaudeErrorResponse>(
+            """{"type":"error","error":{"type":"rate_limit_error","message":"$limitMessage",
+                "details":{"error_code":"enforced_spend_limit_reached"}}}""",
+        )
+        val rateLimit = json.decodeFromString<ClaudeErrorResponse>(
+            """{"type":"error","error":{"type":"rate_limit_error","message":"Too many requests."}}""",
+        )
+        assertEquals(HomeScreenViewModel.State.Error(limitMessage), formatClaudeError("Question", 429, spendCap))
+        assertEquals(
+            HomeScreenViewModel.State.Error("Too many requests.", "Question"),
+            formatClaudeError("Question", 429, rateLimit),
+        )
     }
 
     @Test
