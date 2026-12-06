@@ -142,6 +142,21 @@ class ConversationUiStateTest {
         assertNull(refreshed.nextOlderOffset)
     }
 
+    @Test
+    fun disjointLatestRefreshRestartsPagingAcrossTheGap() {
+        val exhausted = ConversationUiState().applyLatestPage(messages(50..99))
+            .startOlderLoad().finishOlderLoad(Result.success(messages(48..49)))
+        assertNull(exhausted.nextOlderOffset)
+
+        val refreshed = exhausted.applyLatestPage(messages(110..159))
+        assertEquals(messages(110..159), refreshed.messages)
+        assertNull(refreshed.historyAnchorGuid)
+        assertEquals(50, refreshed.nextOlderOffset)
+
+        val recovered = refreshed.startOlderLoad().finishOlderLoad(Result.success(messages(60..109)))
+        assertEquals(messages(60..159), recovered.messages)
+    }
+
     private fun messages(range: IntRange): List<Message> =
         range.map { Message("message-$it", "Message $it", false, "Ada", it.toLong()) }
 }

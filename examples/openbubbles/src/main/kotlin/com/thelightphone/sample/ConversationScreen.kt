@@ -71,15 +71,19 @@ data class ConversationUiState(
     val replyDraft: String get() = (reply as? ReplySendState.Failed)?.draft.orEmpty()
 
     internal fun applyLatestPage(page: List<Message>): ConversationUiState {
-        val updated = if (historyAnchorGuid == null) {
-            page.distinctBy { it.guid }
-        } else {
+        val latestGuids = page.mapTo(mutableSetOf()) { it.guid }
+        val overlapsHistory = historyAnchorGuid != null && messages.any { it.guid in latestGuids }
+        val updated = if (overlapsHistory) {
             (page + messages).distinctBy { it.guid }.sortedBy { it.timestampMillis }
+        } else {
+            page.distinctBy { it.guid }
         }
         return copy(
             messages = updated,
             status = if (updated.isEmpty()) "No messages in this thread." else null,
-            nextOlderOffset = if (historyAnchorGuid == null) page.nextOffset(0) else nextOlderOffset,
+            nextOlderOffset = if (overlapsHistory) nextOlderOffset else page.nextOffset(0),
+            olderLoadFailed = if (overlapsHistory) olderLoadFailed else false,
+            historyAnchorGuid = if (overlapsHistory) historyAnchorGuid else null,
         )
     }
 
@@ -313,12 +317,12 @@ class ConversationScreen(
         LaunchedEffect(state.messages.lastOrNull()?.guid) {
             scrollState.scrollTo(Int.MAX_VALUE)
         }
-        LaunchedEffect(measuredOlderHeight) {
+        LaunchedEffect(measuredOlderHeight, state.historyAnchorGuid) {
             val heightDelta = measuredOlderHeight - appliedOlderHeight
-            if (heightDelta != 0) {
+            if (state.historyAnchorGuid != null && heightDelta != 0) {
                 scrollState.dispatchRawDelta(heightDelta.toFloat())
-                appliedOlderHeight = measuredOlderHeight
             }
+            appliedOlderHeight = measuredOlderHeight
         }
 
         Column(modifier = Modifier.fillMaxSize()) {
@@ -358,7 +362,8 @@ class ConversationScreen(
                             modifier = Modifier.layout { measurable, constraints ->
                                 val messages = measurable.measure(constraints)
                                 layout(messages.width, messages.height) {
-                                    val pendingOffset = measuredOlderHeight - appliedOlderHeight
+                                    val pendingOffset = if (state.historyAnchorGuid == null) 0
+                                    else measuredOlderHeight - appliedOlderHeight
                                     messages.placeRelative(0, -pendingOffset)
                                 }
                             },
