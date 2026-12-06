@@ -127,8 +127,40 @@ class HomeScreenViewModelTest {
             runCurrent()
             assertEquals(1, captured.size)
             assertEquals(ClaudeModel.SONNET.id, captured.single().model)
+            assertTrue(captured.single().maxTokens >= 8192)
             assertEquals(HomeScreenViewModel.State.Answer("Explain tides", "sonnet reply"), viewModel.state.value)
         }
+    }
+
+    @Test
+    fun formatClaudeResponseMarksTruncatedAnswersAndEmptyMaxTokens() {
+        val truncatedAnswer = formatClaudeResponse(
+            question = "Hard question",
+            parsed = ClaudeResponse(
+                content = listOf(
+                    ClaudeContentBlock(type = "thinking", text = "reasoning"),
+                    ClaudeContentBlock(type = "text", text = "Partial reply"),
+                ),
+                stopReason = "max_tokens",
+            ),
+        )
+        assertEquals(
+            HomeScreenViewModel.State.Answer(
+                question = "Hard question",
+                text = "Partial reply\n\n[Response reached the token limit.]",
+            ),
+            truncatedAnswer,
+        )
+
+        val emptyMaxTokens = formatClaudeResponse(
+            question = "Hard question",
+            parsed = ClaudeResponse(
+                content = listOf(ClaudeContentBlock(type = "thinking", text = "reasoning only")),
+                stopReason = "max_tokens",
+            ),
+        )
+        assertIs<HomeScreenViewModel.State.Error>(emptyMaxTokens)
+        assertTrue(emptyMaxTokens.message.contains("response limit"))
     }
 
     private fun TestScope.withViewModel(

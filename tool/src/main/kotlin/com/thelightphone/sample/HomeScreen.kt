@@ -58,7 +58,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-private const val CLAUDE_MAX_TOKENS = 1024
+private const val CLAUDE_MAX_TOKENS = 8192
 private const val CLAUDE_MESSAGES_URL = "https://api.anthropic.com/v1/messages"
 private const val ANTHROPIC_VERSION = "2023-06-01"
 private const val CLAUDE_REQUEST_TIMEOUT_MILLIS = 60_000L
@@ -77,15 +77,35 @@ internal data class ClaudeRequest(
 )
 
 @Serializable
-private data class ClaudeContentBlock(
+internal data class ClaudeContentBlock(
     val type: String = "",
     val text: String = "",
 )
 
 @Serializable
-private data class ClaudeResponse(
+internal data class ClaudeResponse(
     val content: List<ClaudeContentBlock> = emptyList(),
+    @SerialName("stop_reason") val stopReason: String? = null,
 )
+
+internal fun formatClaudeResponse(question: String, parsed: ClaudeResponse): HomeScreenViewModel.State {
+    val answer = parsed.content
+        .filter { it.type == "text" }
+        .joinToString("\n") { it.text }
+        .trim()
+    val truncated = parsed.stopReason == "max_tokens"
+    return when {
+        answer.isEmpty() && truncated -> HomeScreenViewModel.State.Error(
+            "Claude reached the response limit before replying. Try a shorter question or a faster model.",
+        )
+        answer.isEmpty() -> HomeScreenViewModel.State.Error("Claude returned an empty response.")
+        truncated -> HomeScreenViewModel.State.Answer(
+            question = question,
+            text = "$answer\n\n[Response reached the token limit.]",
+        )
+        else -> HomeScreenViewModel.State.Answer(question = question, text = answer)
+    }
+}
 
 @Serializable
 private data class ClaudeErrorDetail(
@@ -191,15 +211,7 @@ class HomeScreenViewModel internal constructor(
         }
 
         val parsed: ClaudeResponse = response.body()
-        val answer = parsed.content
-            .filter { it.type == "text" }
-            .joinToString("\n") { it.text }
-            .trim()
-        return if (answer.isEmpty()) {
-            State.Error("Claude returned an empty response.")
-        } else {
-            State.Answer(question = question, text = answer)
-        }
+        return formatClaudeResponse(question = question, parsed = parsed)
     }
 
     override fun onCleared() {
