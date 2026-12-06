@@ -250,6 +250,23 @@ class HueViewModel(
         }
     }
 
+    fun adjustBrightness(lightId: String, brighter: Boolean) {
+        val bridge = bridgeReadyForCommand() ?: return
+        val mode = _uiState.value.mode as? HueScreenMode.Lights ?: return
+        val light = mode.lights.firstOrNull { it.id == lightId } ?: return
+        if (light.adjustableBrightness == null) return
+        val delta = if (brighter) 25 else -25
+        updateLightsMode { it.copy(busy = true) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = api.adjustLightBrightness(bridge.ip, bridge.id, bridge.key, lightId, delta)
+            if (savedBridge.value != bridge) return@launch
+            result.fold(
+                onSuccess = { loadLights() },
+                onFailure = { error -> onCommandFailure(error) },
+            )
+        }
+    }
+
     fun toggleRoom(room: UiRoom) {
         val bridge = bridgeReadyForCommand() ?: return
         updateLightsMode { it.copy(busy = true) }

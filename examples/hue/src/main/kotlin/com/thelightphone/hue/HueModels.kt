@@ -44,6 +44,7 @@ data class HueCommandResult(
 data class HueLightState(
     val on: Boolean = false,
     val reachable: Boolean = true,
+    val bri: Int? = null,
 )
 
 @Serializable
