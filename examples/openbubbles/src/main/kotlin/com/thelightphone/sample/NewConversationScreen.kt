@@ -21,6 +21,7 @@ import androidx.lifecycle.viewModelScope
 import com.thelightphone.sdk.LightScreen
 import com.thelightphone.sdk.LightViewModel
 import com.thelightphone.sdk.SealedLightActivity
+import com.thelightphone.sdk.SimpleLightScreen
 import com.thelightphone.sdk.rememberKeyboardOptions
 import com.thelightphone.sdk.ui.LightBarButton
 import com.thelightphone.sdk.ui.LightBottomBar
@@ -33,6 +34,8 @@ import com.thelightphone.sdk.ui.LightTextVariant
 import com.thelightphone.sdk.ui.LightTheme
 import com.thelightphone.sdk.ui.LightThemeController
 import com.thelightphone.sdk.ui.LightThemeTokens
+import com.thelightphone.sdk.ui.LightTopBar
+import com.thelightphone.sdk.ui.LightTopBarCenter
 import com.thelightphone.sdk.ui.gridUnitsAsDp
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -134,7 +137,6 @@ class NewConversationScreen(sealedActivity: SealedLightActivity) :
     override fun Content() {
         val themeColors by LightThemeController.colors.collectAsState()
         val state by viewModel.uiState.collectAsState()
-        val addressDraft = remember(state.editorSession) { TextFieldState() }
         val keyboardOptions = rememberKeyboardOptions()
 
         LightTheme(colors = themeColors) {
@@ -145,18 +147,7 @@ class NewConversationScreen(sealedActivity: SealedLightActivity) :
                 contentAlignment = Alignment.Center,
             ) {
                 when (val step = state.step) {
-                    is NewConversationStep.Address -> LightTextInputEditor(
-                        title = "To",
-                        state = addressDraft,
-                        editorKey = "address-${state.editorSession}",
-                        keyboardOptionsFlow = keyboardOptions,
-                        singleLine = true,
-                        autoCapitalize = false,
-                        submitLabel = "NEXT",
-                        onSubmit = { viewModel.submitAddress(it.toString()) },
-                        onBack = { goBack() },
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    is NewConversationStep.Address -> RecipientOptions()
 
                     is NewConversationStep.Body -> LightTextInputEditor(
                         title = step.address,
@@ -200,6 +191,59 @@ class NewConversationScreen(sealedActivity: SealedLightActivity) :
                     }
                 }
             }
+        }
+    }
+    @Composable
+    private fun RecipientOptions() {
+        Column(modifier = Modifier.fillMaxSize()) {
+            LightTopBar(
+                leftButton = LightBarButton.LightIcon(icon = LightIcons.BACK, onClick = { goBack() }),
+                center = LightTopBarCenter.Text("To"),
+                modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
+            )
+            LightScrollView(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 1f.gridUnitsAsDp()),
+            ) {
+                RecipientRow("Enter phone or email", onClick = ::enterManually)
+                RecipientRow("Choose contact", onClick = ::chooseContact)
+            }
+        }
+    }
+
+    private fun enterManually() {
+        navigateTo(::ManualRecipientScreen, viewModel::submitAddress)
+    }
+
+    private fun chooseContact() {
+        navigateTo(::ContactPickerScreen) { choice ->
+            when (choice) {
+                ContactPickerResult.Manual -> enterManually()
+                is ContactPickerResult.Address -> viewModel.submitAddress(choice.value)
+            }
+        }
+    }
+}
+
+private class ManualRecipientScreen(sealedActivity: SealedLightActivity) :
+    SimpleLightScreen<String>(sealedActivity) {
+
+    @Composable
+    override fun Content() {
+        val themeColors by LightThemeController.colors.collectAsState()
+        val keyboardOptions = rememberKeyboardOptions()
+        val addressDraft = remember { TextFieldState() }
+        LightTheme(colors = themeColors) {
+            LightTextInputEditor(
+                title = "To",
+                state = addressDraft,
+                keyboardOptionsFlow = keyboardOptions,
+                singleLine = true,
+                autoCapitalize = false,
+                submitLabel = "NEXT",
+                onSubmit = { if (it.isNotBlank()) goBack(it.toString()) },
+                onBack = { goBack() },
+                modifier = Modifier.fillMaxSize(),
+            )
         }
     }
 }
