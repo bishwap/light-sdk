@@ -141,7 +141,7 @@ internal class ContactPickerScreen(sealedActivity: SealedLightActivity) :
             }
             LightBottomBar(
                 items = buildList {
-                    add(LightBarButton.Text("ENTER MANUALLY", onClick = { goBack(ContactPickerResult.Manual) }))
+                    add(LightBarButton.Text("MANUAL", onClick = { goBack(ContactPickerResult.Manual) }))
                     when (state) {
                         ContactDirectory.PermissionDenied -> add(
                             LightBarButton.Text("RETRY", onClick = {
