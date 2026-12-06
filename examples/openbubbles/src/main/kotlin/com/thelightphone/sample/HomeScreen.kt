@@ -114,6 +114,8 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                 }
             }
 
+            state.refreshError?.let { RefreshError(it) }
+
             LightBottomBar(
                 items = listOf(
                     LightBarButton.LightIcon(
@@ -139,6 +141,15 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
             )
         }
     }
+}
+
+@Composable
+internal fun RefreshError(message: String) {
+    LightText(
+        text = message,
+        variant = LightTextVariant.Detail,
+        modifier = Modifier.padding(horizontal = 1f.gridUnitsAsDp()),
+    )
 }
 
 @Composable

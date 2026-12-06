@@ -5,9 +5,13 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.lifecycle.viewModelScope
 import com.thelightphone.sdk.LightViewModel
 import com.thelightphone.sdk.SimpleLightScreen
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -16,6 +20,7 @@ data class ConversationsUiState(
     val status: String? = LOADING_MESSAGE,
     val query: String = "",
     val searching: Boolean = false,
+    val refreshError: String? = null,
 ) {
     val title: String get() = if (query.isBlank()) "OpenBubbles" else "\"$query\""
 }
@@ -23,19 +28,56 @@ data class ConversationsUiState(
 internal const val LOADING_MESSAGE = "Loading conversations…"
 internal const val NOT_CONFIGURED_MESSAGE =
     "Add your BlueBubbles server URL and password in settings."
+internal const val REFRESH_FAILED_MESSAGE = "Couldn’t refresh. Try again."
 
-class ConversationsViewModel(
+class ConversationsViewModel internal constructor(
     dataStore: DataStore<Preferences>,
+    private val fetchChats: (suspend (ServerCredentials) -> Result<List<Conversation>>)?,
 ) : LightViewModel<Unit>() {
+
+    constructor(dataStore: DataStore<Preferences>) : this(dataStore, null)
 
     private val session = ServerSession(dataStore, viewModelScope)
 
     private val _uiState = MutableStateFlow(ConversationsUiState())
     val uiState: StateFlow<ConversationsUiState> = _uiState.asStateFlow()
 
-    private var allConversations: List<Conversation> = emptyList()
+    private val refreshRequests = MutableStateFlow(0)
+    private var serverUrl: String? = null
+    private var allConversations: List<Conversation>? = null
 
     init {
+        viewModelScope.launch {
+            combine(session.settings.credentials, refreshRequests) { credentials, _ -> credentials }
+                .collectLatest { credentials ->
+                    if (serverUrl != credentials.serverUrl || !credentials.isConfigured) {
+                        serverUrl = credentials.serverUrl
+                        allConversations = null
+                        _uiState.update {
+                            it.copy(
+                                conversations = emptyList(),
+                                status = if (credentials.isConfigured) LOADING_MESSAGE else NOT_CONFIGURED_MESSAGE,
+                                refreshError = null,
+                            )
+                        }
+                    }
+                    if (!credentials.isConfigured) return@collectLatest
+                    if (allConversations == null) {
+                        _uiState.update { it.copy(status = LOADING_MESSAGE) }
+                    }
+                    val result = fetchChats?.invoke(credentials) ?: session.client.fetchChats(credentials)
+                    currentCoroutineContext().ensureActive()
+                    result.onSuccess { chats ->
+                        allConversations = chats
+                        publish(clearRefreshError = true)
+                    }.onFailure { error ->
+                        _uiState.update {
+                            if (allConversations == null) it.copy(status = error.userMessage())
+                            else it.copy(refreshError = REFRESH_FAILED_MESSAGE)
+                        }
+                    }
+                }
+        }
         viewModelScope.launch {
             PushBus.incoming.collect { refresh() }
         }
@@ -59,24 +101,7 @@ class ConversationsViewModel(
     }
 
     fun refresh() {
-        viewModelScope.launch {
-            if (!session.awaitCredentials().isConfigured) {
-                allConversations = emptyList()
-                _uiState.update { it.copy(conversations = emptyList(), status = NOT_CONFIGURED_MESSAGE) }
-                return@launch
-            }
-            if (allConversations.isEmpty()) {
-                _uiState.update { it.copy(status = LOADING_MESSAGE) }
-            }
-            session.client.fetchChats()
-                .onSuccess { chats ->
-                    allConversations = chats
-                    publish()
-                }
-                .onFailure { error ->
-                    _uiState.update { it.copy(status = error.userMessage()) }
-                }
-        }
+        refreshRequests.update { it + 1 }
     }
 
     fun startSearch() {
@@ -96,12 +121,13 @@ class ConversationsViewModel(
         publish()
     }
 
-    private fun publish() {
+    private fun publish(clearRefreshError: Boolean = false) {
+        val chats = allConversations ?: return
         val query = _uiState.value.query
         val filtered = if (query.isBlank()) {
-            allConversations
+            chats
         } else {
-            allConversations.filter {
+            chats.filter {
                 it.title.contains(query, ignoreCase = true) ||
                     it.preview.contains(query, ignoreCase = true)
             }
@@ -109,6 +135,7 @@ class ConversationsViewModel(
         _uiState.update {
             it.copy(
                 conversations = filtered,
+                refreshError = if (clearRefreshError) null else it.refreshError,
                 status = when {
                     filtered.isNotEmpty() -> null
                     query.isNotBlank() -> "No conversations match \"$query\"."
