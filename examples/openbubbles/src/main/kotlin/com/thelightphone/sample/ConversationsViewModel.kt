@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -48,8 +49,9 @@ class ConversationsViewModel internal constructor(
 
     init {
         viewModelScope.launch {
-            combine(session.settings.credentials, refreshRequests) { credentials, _ -> credentials }
-                .collectLatest { credentials ->
+            var lastRefreshRequest = 0
+            combine(session.settings.credentials.distinctUntilChanged(), refreshRequests, ::Pair)
+                .collectLatest { (credentials, request) ->
                     if (serverUrl != credentials.serverUrl || !credentials.isConfigured) {
                         serverUrl = credentials.serverUrl
                         allConversations = null
@@ -61,6 +63,8 @@ class ConversationsViewModel internal constructor(
                             )
                         }
                     }
+                    if (request == lastRefreshRequest) return@collectLatest
+                    lastRefreshRequest = request
                     if (!credentials.isConfigured) return@collectLatest
                     if (allConversations == null) {
                         _uiState.update { it.copy(status = LOADING_MESSAGE) }

@@ -83,8 +83,37 @@ class ConversationsViewModelTest {
             runCurrent()
             inbox.applySearch("Grace")
             assertEquals(emptyList(), inbox.uiState.value.conversations)
+            inbox.refresh()
+            runCurrent()
             assertEquals("Server unavailable", inbox.uiState.value.status)
             assertNull(inbox.uiState.value.refreshError)
+        }
+    }
+
+    @Test
+    fun editingEitherCredentialFirstDoesNotFetchUntilTheInboxRefreshes() = runTest {
+        for (urlFirst in listOf(true, false)) {
+            val requests = mutableListOf<ServerCredentials>()
+            val newCredentials = ServerCredentials(NEW_URL, "new-mock-password")
+            withInbox(fetchChats = { credentials ->
+                requests += credentials
+                Result.success(listOf(first))
+            }) { inbox, preferences ->
+                val original = ServerCredentials(OLD_URL, OLD_PASSWORD)
+                preferences.value = if (urlFirst) preferences(NEW_URL) else preferences(OLD_URL, newCredentials.password)
+                runCurrent()
+                assertEquals(listOf(original), requests)
+
+                preferences.value = preferences(newCredentials.serverUrl, newCredentials.password)
+                runCurrent()
+                assertEquals(listOf(original), requests)
+                assertEquals(emptyList(), inbox.uiState.value.conversations)
+
+                inbox.refresh()
+                runCurrent()
+                assertEquals(listOf(original, newCredentials), requests)
+                assertEquals(listOf(first), inbox.uiState.value.conversations)
+            }
         }
     }
 
@@ -95,13 +124,14 @@ class ConversationsViewModelTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val store = ViewModelStore()
         try {
-            val preferences = MutableStateFlow(preferences("https://old.example.test"))
+            val preferences = MutableStateFlow(preferences(OLD_URL))
             val inbox = ConversationsViewModel(object : DataStore<Preferences> {
                 override val data = preferences
                 override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
                     error("Unexpected preferences write")
             }, fetchChats)
             store.put("inbox", inbox)
+            inbox.refresh()
             runCurrent()
             check(inbox, preferences)
         } finally {
@@ -110,12 +140,14 @@ class ConversationsViewModelTest {
         }
     }
 
-    private fun preferences(url: String): Preferences = preferencesOf(
+    private fun preferences(url: String, password: String = OLD_PASSWORD): Preferences = preferencesOf(
         stringPreferencesKey("server_url") to url,
-        stringPreferencesKey("server_password") to "mock-password",
+        stringPreferencesKey("server_password") to password,
     )
 
     private companion object {
+        const val OLD_URL = "https://old.example.test"
+        const val OLD_PASSWORD = "mock-password"
         const val NEW_URL = "https://new.example.test"
     }
 }
