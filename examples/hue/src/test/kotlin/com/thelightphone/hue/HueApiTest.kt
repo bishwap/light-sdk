@@ -50,12 +50,12 @@ class HueApiTest {
     }
 
     @Test
-    fun brightnessRequestChangesBrightnessWithoutSettingPower() {
-        assertEquals("""{"bri":95}""", json.encodeToString(BrightnessStateRequest(95)))
-        assertEquals("""{"bri":1}""", json.encodeToString(BrightnessStateRequest(1)))
-        assertEquals("""{"bri":254}""", json.encodeToString(BrightnessStateRequest(254)))
-        assertFailsWith<IllegalArgumentException> { BrightnessStateRequest(0) }
-        assertFailsWith<IllegalArgumentException> { BrightnessStateRequest(255) }
+    fun brightnessRequestAdjustsBrightnessRelativelyWithoutSettingPower() {
+        assertEquals("""{"bri_inc":-25}""", json.encodeToString(BrightnessIncrementRequest(-25)))
+        assertEquals("""{"bri_inc":25}""", json.encodeToString(BrightnessIncrementRequest(25)))
+        assertFailsWith<IllegalArgumentException> { BrightnessIncrementRequest(0) }
+        assertFailsWith<IllegalArgumentException> { BrightnessIncrementRequest(-255) }
+        assertFailsWith<IllegalArgumentException> { BrightnessIncrementRequest(255) }
     }
 
     @Test

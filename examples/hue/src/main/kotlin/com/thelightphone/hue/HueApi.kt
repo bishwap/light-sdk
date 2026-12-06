@@ -12,6 +12,7 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -33,9 +34,9 @@ private data class OnStateRequest(val on: Boolean)
 internal val HUE_BRIGHTNESS_RANGE = 1..254
 
 @Serializable
-internal data class BrightnessStateRequest(val bri: Int) {
+internal data class BrightnessIncrementRequest(@SerialName("bri_inc") val delta: Int) {
     init {
-        require(bri in HUE_BRIGHTNESS_RANGE)
+        require(delta != 0 && delta in -HUE_BRIGHTNESS_RANGE.last..HUE_BRIGHTNESS_RANGE.last)
     }
 }
 
@@ -123,8 +124,8 @@ internal class HueApi {
     suspend fun setLightOn(ip: String, bridgeId: String, appKey: String, lightId: String, on: Boolean): Result<Unit> =
         setLightState(ip, bridgeId, appKey, lightId, OnStateRequest(on))
 
-    suspend fun setLightBrightness(ip: String, bridgeId: String, appKey: String, lightId: String, bri: Int): Result<Unit> =
-        setLightState(ip, bridgeId, appKey, lightId, BrightnessStateRequest(bri))
+    suspend fun adjustLightBrightness(ip: String, bridgeId: String, appKey: String, lightId: String, delta: Int): Result<Unit> =
+        setLightState(ip, bridgeId, appKey, lightId, BrightnessIncrementRequest(delta))
 
     private suspend inline fun <reified T : Any> setLightState(
         ip: String,
