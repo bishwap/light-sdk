@@ -22,6 +22,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.Json
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class HomeScreenViewModelTest {
@@ -373,6 +374,24 @@ class HomeScreenViewModelTest {
 
             assertEquals(ClaudeMessage("assistant", rawReply), captured.last()[1])
         }
+    }
+
+    @Test
+    fun spendCapDoesNotOfferRetryButOrdinaryRateLimitDoes() {
+        val json = Json { ignoreUnknownKeys = true }
+        val limitMessage = "You have reached your API usage limits: monthly spend cap reached."
+        val spendCap = json.decodeFromString<ClaudeErrorResponse>(
+            """{"type":"error","error":{"type":"rate_limit_error","message":"$limitMessage",
+                "details":{"error_code":"enforced_spend_limit_reached"}}}""",
+        )
+        val rateLimit = json.decodeFromString<ClaudeErrorResponse>(
+            """{"type":"error","error":{"type":"rate_limit_error","message":"Too many requests."}}""",
+        )
+        assertEquals(HomeScreenViewModel.State.Error(limitMessage), formatClaudeError("Question", 429, spendCap))
+        assertEquals(
+            HomeScreenViewModel.State.Error("Too many requests.", "Question"),
+            formatClaudeError("Question", 429, rateLimit),
+        )
     }
 
     @Test

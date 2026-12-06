@@ -113,15 +113,33 @@ internal fun formatClaudeResponse(question: String, parsed: ClaudeResponse): Hom
 }
 
 @Serializable
-private data class ClaudeErrorDetail(
+internal data class ClaudeErrorDetail(
     val type: String = "",
     val message: String = "",
+    val details: ClaudeErrorDetails? = null,
 )
 
 @Serializable
-private data class ClaudeErrorResponse(
+internal data class ClaudeErrorDetails(
+    @SerialName("error_code") val errorCode: String? = null,
+)
+
+@Serializable
+internal data class ClaudeErrorResponse(
     val error: ClaudeErrorDetail = ClaudeErrorDetail(),
 )
+
+internal fun formatClaudeError(
+    question: String,
+    status: Int,
+    response: ClaudeErrorResponse?,
+): HomeScreenViewModel.State.Error {
+    val error = response?.error
+    val message = error?.message?.takeIf { it.isNotEmpty() } ?: "Request failed ($status)."
+    val temporaryStatus = status == 408 || status == 429 || status in 500..599
+    val spendCapReached = error?.details?.errorCode == "enforced_spend_limit_reached"
+    return HomeScreenViewModel.State.Error(message, question.takeIf { temporaryStatus && !spendCapReached })
+}
 
 class HomeScreenViewModel internal constructor(
     private val dataStore: DataStore<Preferences>,
@@ -254,12 +272,9 @@ class HomeScreenViewModel internal constructor(
         }
 
         if (!response.status.isSuccess()) {
-            val status = response.status.value
-            val detail = runCatching { response.body<ClaudeErrorResponse>().error.message }
+            val error = runCatching { response.body<ClaudeErrorResponse>() }
                 .getOrElse { if (it is CancellationException) throw it else null }
-                ?.takeIf { it.isNotEmpty() }
-            val retryQuestion = question.takeIf { status == 408 || status == 429 || status in 500..599 }
-            return State.Error(detail ?: "Request failed ($status).", retryQuestion)
+            return formatClaudeError(question, response.status.value, error)
         }
 
         val parsed: ClaudeResponse = response.body()
