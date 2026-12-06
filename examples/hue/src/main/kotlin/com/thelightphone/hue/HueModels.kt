@@ -66,6 +66,15 @@ internal data class HueGroupState(
 
 data class UiRoom(val id: String, val name: String, val anyOn: Boolean)
 
+@Serializable
+internal data class HueScene(
+    val name: String = "",
+    val type: String = "",
+    val group: String? = null,
+)
+
+data class UiScene(val id: String, val name: String, val roomId: String)
+
 /** Bridge error code returned when the link button has not been pressed yet. */
 internal const val HUE_LINK_BUTTON_NOT_PRESSED = 101
 internal const val HUE_UNAUTHORIZED_USER = 1
