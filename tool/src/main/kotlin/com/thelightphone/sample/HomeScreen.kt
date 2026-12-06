@@ -1,17 +1,23 @@
 package com.thelightphone.sample
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.lifecycle.viewModelScope
@@ -33,6 +39,7 @@ import com.thelightphone.sdk.ui.LightThemeTokens
 import com.thelightphone.sdk.ui.LightTopBar
 import com.thelightphone.sdk.ui.LightTopBarCenter
 import com.thelightphone.sdk.ui.gridUnitsAsDp
+import com.thelightphone.sdk.ui.lightClickable
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.okhttp.OkHttp
@@ -343,12 +350,28 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                     modifier = Modifier.padding(top = 1f.gridUnitsAsDp()),
                 )
             }
-            LightBottomBar(
-                items = listOf(
-                    LightBarButton.Text(text = "NEW QUESTION", onClick = viewModel::newQuestion),
-                    LightBarButton.Text(text = "FOLLOW UP", onClick = viewModel::followUp),
-                ),
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4f.gridUnitsAsDp())
+                    .padding(horizontal = 1f.gridUnitsAsDp()),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                LightText(
+                    text = "NEW QUESTION",
+                    variant = LightTextVariant.Button,
+                    modifier = Modifier.fillMaxHeight()
+                        .lightClickable(role = Role.Button, onClick = viewModel::newQuestion)
+                        .wrapContentHeight(),
+                )
+                LightText(
+                    text = "FOLLOW UP",
+                    variant = LightTextVariant.Button,
+                    modifier = Modifier.fillMaxHeight()
+                        .lightClickable(role = Role.Button, onClick = viewModel::followUp)
+                        .wrapContentHeight(),
+                )
+            }
         }
     }
 
